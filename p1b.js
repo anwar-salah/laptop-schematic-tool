@@ -866,6 +866,9 @@ window.BOARD = (function(){
 window.AI = (function(){
   "use strict";
   var CONN_STORE = 'schematic_ai_conns_v1';
+  var KEY_SESSION = 'schematic_ai_keys_session_v1';
+  var KEY_LOCAL = 'schematic_ai_keys_local_v1';
+  var CONSENT = 'schematic_ai_consent_v1';
   var ACTIVE_STORE = 'schematic_ai_active_v1';
   var COUNT_STORE = 'schematic_ai_calls_v1';
   var OLD_KEY = 'schematic_gemini_key_v1';
@@ -875,8 +878,41 @@ window.AI = (function(){
   var DEFAULT_MODEL = 'gemini-3.1-flash-lite';
   var SUGGESTED = ['gemini-3.1-flash-lite','gemini-3.5-flash-lite','gemini-2.5-flash-lite','gemini-2.0-flash-lite','gemini-3.8-flash'];
 
-  function read(){ try { return JSON.parse(localStorage.getItem(CONN_STORE) || '[]'); } catch(e){ return []; } }
-  function write(list){ try { localStorage.setItem(CONN_STORE, JSON.stringify(list)); } catch(e){} }
+  function readKeys(where){
+    try { return JSON.parse((where === 'local' ? localStorage : sessionStorage).getItem(where === 'local' ? KEY_LOCAL : KEY_SESSION) || '{}'); }
+    catch(e){ return {}; }
+  }
+  function writeKeys(where, obj){
+    try { (where === 'local' ? localStorage : sessionStorage).setItem(where === 'local' ? KEY_LOCAL : KEY_SESSION, JSON.stringify(obj)); } catch(e){}
+  }
+  /* الاتصالات بتتحفظ من غير مفاتيح؛ المفتاح في الجلسة بس، ولو طلب صراحةً يتحفظ على الجهاز */
+  function read(){
+    try {
+      var list = JSON.parse(localStorage.getItem(CONN_STORE) || '[]');
+      return (list || []).map(function(c){ var o = {}; Object.keys(c).forEach(function(k){ if (k !== 'key') o[k] = c[k]; }); return o; });
+    } catch(e){ return []; }
+  }
+  function write(list){
+    try {
+      localStorage.setItem(CONN_STORE, JSON.stringify((list || []).map(function(c){
+        var o = {}; Object.keys(c).forEach(function(k){ if (k !== 'key') o[k] = c[k]; }); return o;
+      })));
+    } catch(e){}
+  }
+  function keyOf(id){
+    if (!id) return '';
+    var ks = readKeys('session'), kl = readKeys('local');
+    return ks[id] || kl[id] || '';
+  }
+  function setKey(id, key, remember){
+    if (!id) return;
+    var ks = readKeys('session');
+    if (key){ ks[id] = key; } else { delete ks[id]; }
+    writeKeys('session', ks);
+    var kl = readKeys('local');
+    if (key && remember){ kl[id] = key; } else { delete kl[id]; }
+    writeKeys('local', kl);
+  }
 
   function newId(){ return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2,6); }
 
@@ -893,9 +929,10 @@ window.AI = (function(){
       var m = DEFAULT_MODEL;
       try { m = localStorage.getItem(OLD_MODEL) || DEFAULT_MODEL; } catch(e){}
       var g = geminiDefault();
-      g.key = k; g.model = m;
+      g.model = m;
       list = [g];
       write(list);
+      if (k){ setKey(g.id, k, false); try { localStorage.removeItem(OLD_KEY); } catch(e){} }
     }
     return list;
   }
@@ -912,21 +949,28 @@ window.AI = (function(){
 
   function active(){
     var list = conns(), id = activeId();
-    for (var i=0;i<list.length;i++) if (list[i].id === id) return list[i];
-    return list[0] || null;
+    var c = null;
+    for (var i=0;i<list.length;i++) if (list[i].id === id) c = list[i];
+    if (!c) c = list[0] || null;
+    if (c){ c = JSON.parse(JSON.stringify(c)); c.key = keyOf(c.id); }
+    return c;
   }
 
   function saveConn(c){
     var list = conns();
     if (!c.id) c.id = newId();
+    var key = c.key, remember = !!c.remember;
+    var clean = {}; Object.keys(c).forEach(function(k){ if (k !== 'key') clean[k] = c[k]; });
     var found = false;
-    for (var i=0;i<list.length;i++) if (list[i].id === c.id){ list[i] = c; found = true; }
-    if (!found) list.push(c);
+    for (var i=0;i<list.length;i++) if (list[i].id === clean.id){ list[i] = clean; found = true; }
+    if (!found) list.push(clean);
+    if (key !== undefined) setKey(clean.id, key, remember);
     write(list);
     setActive(c.id);
     return c;
   }
   function delConn(id){
+    setKey(id, '', false);
     var list = conns().filter(function(c){ return c.id !== id; });
     if (!list.length) list = [geminiDefault()];
     write(list);
@@ -1102,6 +1146,50 @@ window.AI = (function(){
     return arr.map(function(x){ return String(x.id || x.name || ''); }).filter(function(x){ return !!x; });
   }
 
+  /* موافقة الإرسال: مرة واحدة في الجلسة لكل مزوّد، بتقول إيه اللي بيطلع */
+  function consented(provider){
+    try { var c = JSON.parse(sessionStorage.getItem(CONSENT) || '{}'); return !!c[provider]; } catch(e){ return false; }
+  }
+  function markConsented(provider){
+    try { var c = JSON.parse(sessionStorage.getItem(CONSENT) || '{}'); c[provider] = Date.now(); sessionStorage.setItem(CONSENT, JSON.stringify(c)); } catch(e){}
+  }
+  function gate(provider, label, categories){
+    return new Promise(function(resolve){
+      var old = document.getElementById('aiGate');
+      if (old) old.remove();
+      var d = document.createElement('div');
+      d.id = 'aiGate';
+      d.style.cssText = 'position:fixed;inset-inline:0;bottom:44px;z-index:90;margin:0 auto;max-width:620px;background:#0f2030;'
+        + 'border:1px solid #2a4a63;border-radius:10px;padding:10px 12px;font-size:13px;box-shadow:0 10px 30px rgba(0,0,0,.5)';
+      var h = document.createElement('div');
+      h.style.cssText = 'font-weight:700;margin-bottom:4px';
+      h.textContent = 'قبل ما نبعت: ' + (label || provider);
+      d.appendChild(h);
+      var p1 = document.createElement('div');
+      p1.className = 'muted';
+      p1.textContent = 'اللي هيطلع للمزوّد (' + (label || provider) + '): ' + categories + '.';
+      d.appendChild(p1);
+      var p2 = document.createElement('div');
+      p2.className = 'muted';
+      p2.textContent = 'ملفاتك وقراءاتك بتفضل في المتصفح؛ الإرسال بيحصل بس لما تضغط زر من أزرار الموديل، وبيتبعت النص المكتوب جنب الزر.';
+      d.appendChild(p2);
+      var row = document.createElement('div');
+      row.style.cssText = 'display:flex;gap:8px;margin-top:8px';
+      function mk(label2, primary, fn){
+        var b = document.createElement('button');
+        b.textContent = label2;
+        b.style.cssText = 'padding:6px 12px;border-radius:8px;font-size:12.5px;font-weight:700;cursor:pointer;'
+          + (primary ? 'border:0;background:var(--brand);color:#fff' : 'border:1px solid var(--line);background:#141a21;color:var(--ink)');
+        b.addEventListener('click', fn);
+        return b;
+      }
+      row.appendChild(mk('أرسل (' + (label || provider) + ')', true, function(){ markConsented(provider); d.remove(); resolve(true); }));
+      row.appendChild(mk('إلغاء', false, function(){ d.remove(); resolve(false); }));
+      d.appendChild(row);
+      document.body.appendChild(d);
+    });
+  }
+
   async function callGrounded(text){
     var c = active();
     if (!c || !c.key) throw new Error('NO_KEY');
@@ -1126,10 +1214,15 @@ window.AI = (function(){
     return out + (links.length ? ('\n[grounding] ' + links.slice(0,3).join(' ')) : '');
   }
 
-  async function call(text){
+  var CATS = 'أسماء النتات والمكوّنات، القراءات اللي كتبتها، والنص المستخرج من المخطط';
+  async function call(text, categories){
     var c = active();
     if (!c || !c.key) throw new Error('NO_KEY');
     if (!c.model) throw new Error('NO_MODEL: (فاضي) — اكتب اسم الموديل في الإعدادات');
+    if (!consented(c.provider)){
+      var ok = await gate(c.provider, c.label || c.provider, categories || CATS);
+      if (!ok) throw new Error('CANCELLED');
+    }
     var res, body;
     if (c.provider === 'gemini'){
       try {
@@ -1163,6 +1256,7 @@ window.AI = (function(){
   }
 
   function errText(e){
+    if (e && /CANCELLED/.test(String(e.message || e))) return 'ألغيت الإرسال — مفيش حاجة طلعت للمزوّد.';
     var m = String(e && e.message || e);
     if (m.indexOf('NO_KEY') === 0) return 'ما فيه مفتاح محفوظ للاتصال المختار. ضيف المفتاح في الإعدادات — باقي الأداة شغالة عادي بدونه.';
     if (m.indexOf('BAD_KEY') === 0) return 'المفتاح مرفوض أو مش مفعّل للموديل ده عند المزوّد. راجع المفتاح وعنوان الـ endpoint.';
@@ -1172,7 +1266,7 @@ window.AI = (function(){
     return 'خطأ من الخدمة: ' + m;
   }
 
-  return {conns:conns, active:active, activeId:activeId, setActive:setActive, saveConn:saveConn, delConn:delConn,
+  return {conns:conns, active:active, activeId:activeId, setActive:setActive, saveConn:saveConn, delConn:delConn, keyOf:keyOf, setKey:setKey,
           newId:newId, geminiDefault:geminiDefault, GEMINI_BASE:GEMINI_BASE,
           hasKey:hasKey, call:call, listModels:listModels, buildPrompt:buildPrompt, buildModelPrompt:buildModelPrompt,
           buildFaultPrompt:buildFaultPrompt, buildComponentGuessPrompt:buildComponentGuessPrompt, buildDatasheetPrompt:buildDatasheetPrompt, buildReadingPrompt:buildReadingPrompt, callGrounded:callGrounded, summarise:summarise, errText:errText,
