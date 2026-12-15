@@ -85,7 +85,11 @@ window.BVLib = (function(){
       comp[ref] = {x:Math.round(c.x*10)/10, y:Math.round(c.y*10)/10, l:c.l, v:c.v, p:c.p, n:pins};
     });
 
-    var hasCoords = npins > 50 && (maxx - minx) > 500 && (maxy - miny) > 500;
+    /* GENCAD coordinates are in mils; a real board is far wider than 500 mil.
+       If a file uses mm instead, the span test still passes for any real board,
+       so we only reject files with almost no placed pins. */
+    var spanX = Math.abs(maxx - minx), spanY = Math.abs(maxy - miny);
+    var hasCoords = npins > 50 && (spanX > 500 || spanY > 500);
     var count = {comps:Object.keys(comp).length, nets:Object.keys(nets).length, pins:npins, tp:tp.length};
     return {comp:comp, nets:nets, tp:tp, hasCoords:hasCoords, count:count, format:'GENCAD'};
   }
@@ -203,6 +207,22 @@ window.POWER = (function(){
   var PLT_RE = /(PLTRST|PLT_RST)/i;
   var SIGNALS = ['PWRBTN#','SLP_S4#','SLP_S3#','SLP_S5#','SLP_SUS#','ALL_SYS_PWRGD','PLTRST#','VR_ON','EC_ON','RSMRST#','SUSC#','SUSB#','PWROK','SYS_PWROK','PCH_PWROK'];
 
+  var REG_RE = /(^|_)(EN|ENLDO|EN_LDO|VR_ON|PWR_EN|PWREN|ENABLE|ALWON|RUN_ON|SUS_ON|SUSC|SUSB|EC_ON|FB|SW|BOOT|BST|VCC|VIN|PVCC)(_|#|$)/i;
+  function wordHit(line, word){
+    var w = String(word || '').toUpperCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp('(^|[^A-Z0-9_])' + w + '($|[^A-Z0-9_])').test(String(line).toUpperCase());
+  }
+  function isRegulator(ref, c){
+    var pins = Object.keys(c.n || {});
+    var named = 0;
+    pins.forEach(function(pn){
+      var net = (c.n[pn] || '');
+      if (REG_RE.test(pn)) named++;
+    });
+    var desig = /^(PU|U|IC|VR|Q)/i.test(ref) ? 1 : 0;
+    var small = pins.length <= 64 ? 1 : 0;     // CPU/PCH have hundreds of pins
+    return named * 2 + desig + small;
+  }
   function railScore(net){
     if (VCORE_RE.test(net)) return 90;
     if (PLT_RE.test(net)) return 95;
@@ -237,15 +257,16 @@ window.POWER = (function(){
         if (seen[key]) return;
         seen[key] = 1;
         stages.push({ic:ref, value:(c.v||''), enable:enables[0], out:out,
-                     nodes:(bv.nets[out]||[]).length, inferred:true});
+                     nodes:(bv.nets[out]||[]).length, inferred:true,
+                     score:isRegulator(ref, c) - (pins.length > 200 ? 6 : 0)});
       });
     }
 
-    // one row per output rail (the IC with the most pads on it)
+    // one row per output rail: prefer the regulator, not the big load on that rail
     var byRail = {};
     stages.forEach(function(st){
       var k = st.out || ('?' + st.ic);
-      if (!byRail[k] || st.nodes > byRail[k].nodes) byRail[k] = st;
+      if (!byRail[k] || (st.score || 0) > (byRail[k].score || 0)) byRail[k] = st;
     });
     stages = Object.keys(byRail).map(function(k){ return byRail[k]; });
 
@@ -258,9 +279,11 @@ window.POWER = (function(){
 
     // page for each IC from the schematic text
     if (pageLines){
+      var pageNums = Object.keys(pageLines).map(Number).sort(function(a,b){ return a - b; });
       stages.forEach(function(s){
-        for (var p in pageLines){
-          if (pageLines[p].some(function(l){ return l.toUpperCase().indexOf(s.ic) >= 0; })){ s.page = p; break; }
+        for (var i=0;i<pageNums.length;i++){
+          var p = pageNums[i];
+          if (pageLines[p].some(function(l){ return wordHit(l, s.ic); })){ s.page = p; break; }
         }
       });
     }
@@ -268,9 +291,9 @@ window.POWER = (function(){
     if (pageLines){
       SIGNALS.forEach(function(sig){
         var pages = [];
-        for (var p in pageLines){
-          if (pageLines[p].some(function(l){ return l.toUpperCase().indexOf(sig.toUpperCase()) >= 0; })) pages.push(Number(p));
-        }
+        Object.keys(pageLines).map(Number).sort(function(a,b){ return a - b; }).forEach(function(p){
+          if (pageLines[p].some(function(l){ return wordHit(l, sig); })) pages.push(Number(p));
+        });
         if (pages.length) signals.push({name:sig, pages:pages.sort(function(a,b){return a-b;}).slice(0,6)});
       });
     }
@@ -474,7 +497,7 @@ window.MEAS = (function(){
   });
 
   return {add:add, render:render, items:function(){ return items; },
-          setPoint:setPoint, getPoint:getPoint, allPoints:function(){ return points; },
+          setPoint:setPoint, getPoint:getPoint, keyOf:keyOf, setValue:setValue, allPoints:function(){ return points; },
           setOrder:setOrder, getOrder:getOrder};
 })();
 
@@ -482,7 +505,10 @@ window.MEAS = (function(){
 window.FAULT = (function(){
   "use strict";
 
-  function isGnd(n){ return /^(GND|AGND|PGND|DGND|VSS)/i.test(String(n||'')); }
+  function isGnd(n){
+    if (window.BVLib && window.BVLib.isGnd) return window.BVLib.isGnd(n);
+    return /(^|[^A-Z0-9])(GND|AGND|PGND|DGND|VSS)/i.test(String(n || ''));
+  }
   function tok(net){
     return String(net||'').toUpperCase().replace(/^[+]/, '').replace(/[^A-Z0-9]/g, '');
   }
@@ -506,7 +532,7 @@ window.FAULT = (function(){
     Object.keys(bv.nets || {}).forEach(function(n){
       if (n === net) return;
       var u = n.toUpperCase();
-      if (!/(^|[^A-Z])(EN|ENABLE|VR_ON|PWREN|SUS_ON)([^A-Z]|$)/.test(u)) return;
+      if (!/(^|[^A-Z0-9_])(EN|ENABLE|EN_LDO|VR_ON|PWREN|SUS_ON|ALWON)([^A-Z0-9_]|$)/.test(u)) return;
       var nt = tok(n);
       if (nt.indexOf(t) >= 0 || t.indexOf(nt) >= 0){
         var nodes = bv.nets[n] || [];
