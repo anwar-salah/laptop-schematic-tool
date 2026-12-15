@@ -171,6 +171,13 @@ window.WORKSHOP = (function(){
     if (inp.value === '' || inp.value === inp.dataset.auto){ inp.value = val || ''; inp.dataset.auto = inp.value; }
   }
 
+  function autoSymText(){
+    return CTX.stuckStage ? ('المرحلة المتوقفة: ' + CTX.stuckStage + (CTX.stuckNet ? (' — ' + CTX.stuckNet) : '')) : '';
+  }
+  function autoRepText(){
+    return (CTX.suspects && CTX.suspects.length) ? CTX.suspects.slice(0, 3).join(', ') : '';
+  }
+
   function liveReadings(){
     if (!window.MEAS) return CTX.readings || [];
     return window.MEAS.items().map(function(it){
@@ -192,10 +199,10 @@ window.WORKSHOP = (function(){
     var d1 = card('1. سجل الأعطال', true);
     var body1 = el('div');
     var modelIn = input('موديل البورد', CTX.model || '', '');
-    var autoSym = CTX.stuckStage ? ('المرحلة المتوقفة: ' + CTX.stuckStage + (CTX.stuckNet ? (' — ' + CTX.stuckNet) : '')) : '';
-    var symIn = input('الشكوى/العطل', autoSym, '');
-    var autoRep = (CTX.suspects && CTX.suspects.length) ? CTX.suspects.slice(0, 3).join(', ') : '';
-    var repIn = input('الجزء اللي استبدلته (مرشّح من المشتبهين)', autoRep, '');
+    var symIn = input('الشكوى/العطل', autoSymText(), '');
+    var repIn = input('الجزء اللي استبدلته (مرشّح من المشتبهين)', autoRepText(), '');
+    symIn.dataset.auto = symIn.value;
+    repIn.dataset.auto = repIn.value;
     var noteIn = input('ملاحظة على العطل (اختياري)', '', '');
     var outIn = input('النتيجة (اتصلح / لسه / عميل رفض)', '', '');
     var m1 = msg(body1);
@@ -411,7 +418,7 @@ window.WORKSHOP = (function(){
     host.appendChild(d5);
 
     [modelIn, netIn, expIn].forEach(function(i){ i.dataset.auto = i.value; });
-    UI = {model:modelIn, net:netIn, exp:expIn, paintCommon:paintCommon};
+    UI = {model:modelIn, net:netIn, exp:expIn, sym:symIn, rep:repIn, paintCommon:paintCommon};
   }
 
   function refresh(ctx){
@@ -430,6 +437,8 @@ window.WORKSHOP = (function(){
     setAuto(UI.model, CTX.model);
     setAuto(UI.net, CTX.stuckNet);
     setAuto(UI.exp, CTX.expected);
+    setAuto(UI.sym, autoSymText());
+    setAuto(UI.rep, autoRepText());
     try { UI.paintCommon(); } catch(e){}
   }
 
@@ -604,6 +613,23 @@ window.BOARD = (function(){
     return true;
   }
 
+  /* يزوّم ويوسّط الرسم على نقطة معيّنة، ويلفّ الوجه لو محتاج */
+  function focusOn(canvas, bv, x, y, side, zoom){
+    if (!canvas || !bv || x == null) return false;
+    var bb = bbox(bv);
+    if (!bb) return false;
+    var W = canvas.width, H = canvas.height, pad = 24;
+    var sd = (side === 'B') ? 'B' : 'T';
+    canvas.side = sd;
+    view.zoom = Math.min(6, Math.max(1.4, zoom || 2.4));
+    var s = Math.min((W - pad*2) / bb.w, (H - pad*2) / bb.h) * view.zoom;
+    var bxv = pad + ((sd === 'B' ? bb.x1 - x : x - bb.x0) * s);
+    var byv = H - pad - ((y - bb.y0) * s);
+    view.ox = W/2 - bxv;
+    view.oy = H/2 - byv;
+    return true;
+  }
+
   function nearest(canvas, bv, cx, cy){
     if (!canvas._px) return null;
     var best = null, bd = 1e9;
@@ -691,7 +717,7 @@ window.BOARD = (function(){
   function setLastInput(inp){ lastInput = inp; }
   function getLastInput(){ return lastInput; }
 
-  return {draw:draw, setMarkers:setMarkers, getMarkers:getMarkers, nearest:nearest, zoomBy:zoomBy, zoomAt:zoomAt, pan:pan, reset:reset, setView:setView, getView:getView, bbox:bbox, saveFp:saveFp, refsFor:refsFor, compareToNearest:compareToNearest,
+  return {draw:draw, setMarkers:setMarkers, focusOn:focusOn, getMarkers:getMarkers, nearest:nearest, zoomBy:zoomBy, zoomAt:zoomAt, pan:pan, reset:reset, setView:setView, getView:getView, bbox:bbox, saveFp:saveFp, refsFor:refsFor, compareToNearest:compareToNearest,
           listen:listen, stopListen:stopListen, speechOk:speechOk, setLastInput:setLastInput, getLastInput:getLastInput,
           toNumber:toNumber, mm:mm};
 })();
