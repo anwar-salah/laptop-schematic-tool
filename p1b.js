@@ -500,6 +500,9 @@ window.BOARD = (function(){
 
     ctx.fillStyle = '#07090c';
     ctx.fillRect(0, 0, W, H);
+    /* الصفحة RTL، فـ start معناها يمين — نثبّت المحاذاة شمال للكتابة على الرسم */
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
 
     /* board area: the extent of the component placement, not the real outline */
     ctx.strokeStyle = '#2b3644';
@@ -528,9 +531,15 @@ window.BOARD = (function(){
     });
 
     /* الوجه الحالي بخط كبير */
-    ctx.fillStyle = '#5b7b93';
-    ctx.font = 'bold 20px Consolas, monospace';
-    ctx.fillText(side === 'B' ? 'BOTTOM' : 'TOP', 10, 26);
+    ctx.save();
+    ctx.fillStyle = 'rgba(7,9,12,.85)';
+    ctx.fillRect(6, 6, 118, 30);
+    ctx.fillStyle = '#9fc7e8';
+    ctx.font = 'bold 18px Consolas, monospace';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillText(side === 'B' ? 'BOTTOM' : 'TOP', 12, 23);
+    ctx.restore();
 
     /* معالم: الـ ICs الكبيرة والكونكتورات بأسمائها، من حدود رجولها */
     var LAND = /^(PU|U|PQ|Q|PL|L|PJ|J|CN|CON|PJP|JP)\d/;
