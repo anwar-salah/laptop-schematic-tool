@@ -192,6 +192,107 @@ window.BVBVR = (function(){
   return {detect:detect, parse:parse};
 })();
 
+/* Landrex BDV boardview (the "dd:1.3?,r?-=bb" files). Decoding follows the documented
+   OpenBoardView approach: per-line substitution key starting at 0xA0, wrapped at 285.
+   Then three text blocks: <<format.asc>>, <<pins.asc>>, <<nails.asc>>. Coordinates are inches. */
+window.BVBDV = (function(){
+  "use strict";
+  var SIG = 'dd:1.3?,r?-=bb';
+
+  function head64(bytes){
+    var s = '', n = Math.min(bytes.length, 64);
+    for (var i = 0; i < n; i++) s += String.fromCharCode(bytes[i]);
+    return s;
+  }
+  function detect(bytes){
+    var h = head64(bytes);
+    return h.indexOf(SIG) >= 0;
+  }
+
+  function decode(bytes){
+    var out = new Uint8Array(bytes.length), count = 0xa0;
+    for (var i = 0; i < bytes.length; i++){
+      if (bytes[i] === 0x0d && bytes[i + 1] === 0x0a) count++;
+      var x = bytes[i];
+      if (!(x === 0x0d || x === 0x0a || x === 0)) x = (count - x) & 0xff;
+      if (count > 285) count = 159;
+      out[i] = x;
+    }
+    try { return new TextDecoder('utf-8').decode(out); }
+    catch(e){ return new TextDecoder('windows-1252').decode(out); }
+  }
+
+  function parse(bytes){
+    var text = decode(bytes);
+    var lines = text.split(/\r?\n/);
+    var comps = {}, nets = {}, tp = [], pinCount = 0;
+    var block = 0, curPart = null, partIdx = -1, parts = [];
+    var i, n = lines.length;
+
+    function tokens(s){
+      return String(s || '').trim().split(/\s+/).filter(function(x){ return x !== ''; });
+    }
+
+    for (i = 0; i < n; i++){
+      var line = lines[i];
+      var t = String(line || '').replace(/^\s+/, '');
+      if (!t) continue;
+      if (t === '<<format.asc>>'){ block = 1; i += 8; continue; }
+      if (t === '<<pins.asc>>'){ block = 2; i += 8; continue; }
+      if (t === '<<nails.asc>>'){ block = 3; i += 7; continue; }
+
+      if (block === 2){
+        var f = tokens(t);
+        if (t.indexOf('Part') === 0){
+          /* Part <name> <(T)|(B)> */
+          var name = f[1] || ('P' + (partIdx + 1));
+          var side = (f[2] || '').indexOf('B') >= 0 ? 'B' : 'T';
+          curPart = {x:0, y:0, l:side, r:0, shape:'', v:'', p:'', m:'', n:{}, _sx:0, _sy:0, _c:0};
+          comps[name] = curPart;
+          parts.push(name);
+          partIdx++;
+        } else if (curPart && f.length >= 6){
+          /* id name x y layer net probe */
+          var pinName = f[1];
+          var px = parseFloat(f[2]), py = parseFloat(f[3]);
+          var net = f[5];
+          if (!isNaN(px) && !isNaN(py)){
+            curPart.n[pinName] = [px * 1000, py * 1000];
+            curPart._sx += px * 1000; curPart._sy += py * 1000; curPart._c++;
+            curPart.x = curPart._sx / curPart._c;
+            curPart.y = curPart._sy / curPart._c;
+          }
+          if (net && net !== 'NC'){
+            if (!nets[net]) nets[net] = [];
+            nets[net].push([parts[partIdx], pinName]);
+            pinCount++;
+          }
+        }
+      } else if (block === 3){
+        var g = tokens(t.slice(1));
+        /* probe x y type grid loc netid net */
+        var nx = parseFloat(g[1]), ny = parseFloat(g[2]);
+        var loc = g[4] || '';
+        var nnet = g[6] || g[5] || '';
+        if (!isNaN(nx) && !isNaN(ny) && nnet) tp.push({n:nnet, x:nx * 1000, y:ny * 1000, l:(loc.indexOf('B') >= 0 ? 'B' : 'T')});
+      }
+    }
+
+    Object.keys(comps).forEach(function(r){ delete comps[r]._sx; delete comps[r]._sy; delete comps[r]._c; });
+    var withCoords = 0;
+    Object.keys(comps).forEach(function(r){ if (comps[r].x || comps[r].y) withCoords++; });
+    if (!Object.keys(comps).length) throw new Error('اتفك التشفير لكن مفيش أجزاء مفهومة — الملف ممكن يكون نسخة مختلفة من الصيغة.');
+    return {
+      comp: comps, nets: nets, tp: tp,
+      count: {comps: Object.keys(comps).length, nets: Object.keys(nets).length, pins: pinCount},
+      hasCoords: withCoords > 0, units:'mil',
+      unitNote:'الإحداثيات بالبوصة، اتحولت لـ mil. النص اتفك بمفتاح BDV المعروف.',
+      format: 'Landrex BDV (مشفّر نصيًا)'
+    };
+  }
+  return {detect:detect, parse:parse, decode:decode};
+})();
+
 /* GENCAD boardview parser + net analysis. Runs fully in the browser. */
 window.hasToken = function(text, token){
   var t = String(token == null ? '' : token).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -332,7 +433,8 @@ window.BVLib = (function(){
   var FORMATS = {
     read: ['GENCAD نصي (.cad، .txt) — مقروء ومتحقق على ملفات حقيقية',
            'BRDOUT / Great Guo نصي (.GR و .brd نصي) — مقروء ومتحقق على ملفات حقيقية',
-           'BVR نصي (BVRAW_FORMAT_1) — مقروء ومتحقق على ملف حقيقي'],
+           'BVR نصي (BVRAW_FORMAT_1) — مقروء ومتحقق على ملف حقيقي',
+           'Landrex BDV (dd:1.3، مشفّر نصيًا) — مقروء ومتحقق على ملف حقيقي'],
     notRead: ['TestLink (.tvw) — ثنائي بنصوص مشفّرة؛ بنشخّصه وبنقول إنه مش مقروء',
               'Landrex (.pcb / .bdv) — ثنائي، مش مقروء لسه',
               'FZ (.fz / .fz2) — ثنائي، مش مقروء لسه',
@@ -361,6 +463,7 @@ window.BVLib = (function(){
       if (full.indexOf('PARTS:') >= 0 && full.indexOf('PINS:') >= 0) return {kind:'BRDOUT / Great Guo (نص)', text:full};
     }
     /* بصمات ثنائية اتأكدنا منها على ملفات حقيقية (مش تخمين من الامتداد) */
+    if (head.indexOf('dd:1.3?,r?-=bb') >= 0) return {kind:'Landrex BDV (مشفّر نصيًا)', text:''};
     if (head.indexOf('Standard Jet DB') >= 0) return {kind:'BV (قاعدة بيانات Jet/Access، ثنائي)', text:''};
     if (head.indexOf('CDevice') >= 0) return {kind:'CST (ثنائي)', text:''};
     if (bytes[0] === 0x04 && bytes[1] === 0x15 && bytes[2] === 0x13) return {kind:'Allegro (.brd ثنائي)', text:''};
