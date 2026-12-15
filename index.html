@@ -445,6 +445,12 @@ window.MEAS = (function(){
   "use strict";
   var KEY = 'schematic_measurements_v1';
   var items = [];
+  var POINT_STORE = 'schematic_points_v1';
+  var points = {};
+  function loadPoints(){ try { points = JSON.parse(localStorage.getItem(POINT_STORE) || '{}'); } catch(e){ points = {}; } }
+  function savePoints(){ try { localStorage.setItem(POINT_STORE, JSON.stringify(points)); } catch(e){} }
+  function setPoint(k, o){ points[k] = o; savePoints(); }
+  function getPoint(k){ return points[k] || null; }
 
   function load(){
     try { items = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch(e){ items = []; }
@@ -609,6 +615,7 @@ window.MEAS = (function(){
   }
 
   load();
+  loadPoints();
   document.addEventListener('DOMContentLoaded', function(){
     render();
     var b;
@@ -620,7 +627,8 @@ window.MEAS = (function(){
     });
   });
 
-  return {add:add, render:render, items:function(){ return items; }};
+  return {add:add, render:render, items:function(){ return items; },
+          setPoint:setPoint, getPoint:getPoint, allPoints:function(){ return points; }};
 })();
 
 </script>
@@ -672,6 +680,7 @@ window.FAULT = (function(){
         ar: zero ? 'وصلة/مقاومة صفر أوم في مسار النت' : (s.kind === 'ind' ? 'ملف في مسار النت' : 'عنصر توالي في مسار النت'),
         ref: s.ref, value: s.v || '', other: s.to,
         coords: coords(bv, s.ref),
+        expected: '0 Ω (continuity)', expSrc: 'file',
         why: zero ? 'وصلة صفر أوم: لو مفتوحة النت ما يوصلش خالص. قيس continuity على الطرفين.'
                  : 'عنصر في التوالي: مقاومة عالية أو مفتوح يخلي الجهد يقع تحت الحمل.',
         w: 100 - i * 2
@@ -684,6 +693,7 @@ window.FAULT = (function(){
         kind: 'enable', ar: 'خط التشغيل (enable) اللي بيشغل مولد النت',
         ref: en.ref, pin: en.pin, other: en.net,
         coords: en.ref ? coords(bv, en.ref) : '',
+        expected: '', expSrc: '',
         why: 'المولد ما بيطلعش جهد قبل ما الـ enable يوصل. لو الخط واقف على 0، العيب قبل النت نفسه.',
         w: 88
       });
@@ -694,6 +704,7 @@ window.FAULT = (function(){
         kind: 'cap', ar: 'مكثف على النت للأرضي (مشتبه short)',
         ref: c.ref, value: c.v || '', other: 'GND',
         coords: coords(bv, c.ref),
+        expected: 'مقاومة للأرضي عالية (مش short)', expSrc: 'generic',
         why: 'مكثف مضروب أو مسرّب بيسحب النت لتحت. افصل طرف واحد وقيس، أو قيس مقاومة النت للأرضي.',
         w: 70 - i * 2
       });
@@ -704,6 +715,7 @@ window.FAULT = (function(){
         kind: 'gnd', ar: 'عنصر بين النت والأرضي',
         ref: d.ref, value: d.v || '', other: d.to,
         coords: coords(bv, d.ref),
+        expected: 'مقاومة كبيرة (مش 0)', expSrc: 'generic',
         why: 'لو قيمته صفر أو مقاومته صغيرة، ده short مباشر على النت.',
         w: 80 - i * 2
       });
@@ -714,6 +726,7 @@ window.FAULT = (function(){
         kind: 'load', ar: 'حمل على النت (IC)',
         ref: l.ref, value: l.v || '', pin: l.pins + ' رجل',
         coords: coords(bv, l.ref),
+        expected: '', expSrc: '',
         why: 'لو النت واقع بعد ما تفصل الحمل، الـ IC نفسه هو اللي بيسحب.',
         w: 45 - i * 3
       });
@@ -725,6 +738,7 @@ window.FAULT = (function(){
         kind: 'point', ar: 'آخر نقطة قياس معروفة',
         ref: mp.kind === 'testpoint' ? mp.name : mp.ref, pin: mp.pin || '',
         coords: mp.x != null ? ('X ' + mp.x + ' · Y ' + mp.y + ' mm · ' + (mp.side === 'T' ? 'TOP' : 'BOTTOM')) : '',
+        expected: '', expSrc: '',
         why: 'ابدأ من هنا عشان تعرف الجهد واقف عند النت نفسه ولا ضاع في المسار.',
         w: 30
       });
@@ -898,6 +912,15 @@ window.AI = (function(){
     return head + body + '\n' + ask;
   }
 
+  function buildDatasheetPrompt(part, net, pin){
+    return 'Find the manufacturer datasheet for the part number "' + (part || '') + '".\n'
+      + 'Board context: the part sits on net ' + (net || 'unknown') + (pin ? (' at pin ' + pin) : '') + '.\n\n'
+      + 'TASK: state the expected voltage or range for that pin/rail as the datasheet specifies it. Answer as JSON only, no prose:\n'
+      + '{"found":true|false,"expected":"3.3 V","what":"VCC pin supply range","sourceName":"<datasheet title>","sourceUrl":"<link>","page":"12","confidence":"high|low","note":"..."}\n'
+      + 'Rules: search the web when you can. Never invent a number: if you cannot confirm it from a real datasheet, return {"found":false,"note":"<why>"}. '
+      + 'Put the datasheet link you actually used in sourceUrl.';
+  }
+
   function httpErr(res, msg, model){
     if (res.status === 404) return new Error('NO_MODEL: ' + (model || '') + ' — ' + msg);
     if (res.status === 400 || res.status === 401 || res.status === 403) return new Error('BAD_KEY: ' + msg);
@@ -923,6 +946,30 @@ window.AI = (function(){
     var d2 = await res.json();
     var arr = d2.data || d2.models || [];
     return arr.map(function(x){ return String(x.id || x.name || ''); }).filter(function(x){ return !!x; });
+  }
+
+  async function callGrounded(text){
+    var c = active();
+    if (!c || !c.key) throw new Error('NO_KEY');
+    if (c.provider !== 'gemini') return await call(text);
+    var res;
+    try {
+      res = await fetch(base(c) + '/models/' + encodeURIComponent(c.model) + ':generateContent', {
+        method:'POST',
+        headers:{'Content-Type':'application/json','x-goog-api-key': c.key},
+        body: JSON.stringify({contents:[{parts:[{text:text}]}], tools:[{google_search:{}}], generationConfig:{temperature:0.1, maxOutputTokens:2048}})
+      });
+    } catch(e){ throw new Error('NETWORK'); }
+    if (!res.ok){ var m=''; try { var j = await res.json(); m = (j.error && j.error.message) || ''; } catch(e){} throw httpErr(res, m, c.model); }
+    var data = await res.json();
+    var cand = (data.candidates && data.candidates[0]) || {};
+    var parts = (cand.content && cand.content.parts) || [];
+    var out = parts.map(function(p){ return p.text || ''; }).join('\n').trim();
+    var links = [];
+    var gm = cand.groundingMetadata || {};
+    (gm.groundingChunks || []).forEach(function(ch){ if (ch.web && ch.web.uri) links.push(ch.web.uri); });
+    bumpCalls();
+    return out + (links.length ? ('\n[grounding] ' + links.slice(0,3).join(' ')) : '');
   }
 
   async function call(text){
@@ -974,7 +1021,7 @@ window.AI = (function(){
   return {conns:conns, active:active, activeId:activeId, setActive:setActive, saveConn:saveConn, delConn:delConn,
           newId:newId, geminiDefault:geminiDefault, GEMINI_BASE:GEMINI_BASE,
           hasKey:hasKey, call:call, listModels:listModels, buildPrompt:buildPrompt, buildModelPrompt:buildModelPrompt,
-          buildFaultPrompt:buildFaultPrompt, summarise:summarise, errText:errText,
+          buildFaultPrompt:buildFaultPrompt, buildDatasheetPrompt:buildDatasheetPrompt, callGrounded:callGrounded, summarise:summarise, errText:errText,
           SUGGESTED:SUGGESTED, DEFAULT_MODEL:DEFAULT_MODEL, callsToday:callsToday};
 })();
 
@@ -1544,6 +1591,108 @@ window.AI = (function(){
     return t;
   }
 
+  function pKey(net, ref, pin){ return (net||'') + '|' + (ref||'') + '|' + (pin||''); }
+
+  function srcBadge(src){
+    var map = {file:'الملف', model:'الموديل', datasheet:'الداتاشيت', generic:'قالب عام'};
+    return el('span','tag', map[src] || 'مصدر غير معروف');
+  }
+
+  async function datasheetLookup(ctx, paint, host){
+    var part = ctx.part || '';
+    var out = el('div','muted','بدور على داتاشيت ' + (part || '(مفيش رقم مكوّن)') + '…');
+    out.style.cssText = 'font-size:12px;margin-top:4px';
+    host.appendChild(out);
+    if (!part){ out.textContent = 'مفيش رقم مكوّن في البوردفيو عشان أدور بيه (خانة القيمة فاضية).'; return; }
+    if (!window.AI.hasKey()){ out.textContent = 'الدوران على الداتاشيت محتاج اتصال موديل بمفتاح من الإعدادات.'; return; }
+    try {
+      var txt = await window.AI.callGrounded(window.AI.buildDatasheetPrompt(part, ctx.net, ctx.pin));
+      var j = null;
+      try { var m = txt.match(/\{[\s\S]*\}/); if (m) j = JSON.parse(m[0]); } catch(e){ j = null; }
+      if (!j || !j.found || !j.expected){
+        out.textContent = 'ما لقيتش رقم موثوق في داتاشيت لـ ' + part + ' — مش هخمّن. ' + ((j && j.note) || '');
+        out.style.color = '#f87171';
+        return;
+      }
+      var pt = window.MEAS.getPoint(ctx.key) || {};
+      pt.expected = j.expected; pt.expectedSrc = 'datasheet';
+      pt.srcName = j.sourceName || ''; pt.page = j.page || ''; pt.srcUrl = j.sourceUrl || '';
+      pt.net = ctx.net; pt.ref = ctx.ref; pt.pin = ctx.pin;
+      window.MEAS.setPoint(ctx.key, pt);
+      out.textContent = 'من الداتاشيت: ' + j.expected + (j.what ? (' — ' + j.what) : '') + (j.sourceName ? (' — ' + j.sourceName) : '') + (j.page ? (' ص ' + j.page) : '');
+      out.style.color = '#34d399';
+      paint();
+    } catch(e){ out.textContent = window.AI.errText(e); out.style.color = '#f87171'; }
+  }
+
+  /* expected value + three actions, saved against net+designator and kept after reload */
+  function expectedBlock(ctx, onChange){
+    var wrap = el('div');
+    var line = el('div');
+    line.style.cssText = 'font-size:12.5px;margin-bottom:4px';
+    function paint(){
+      line.innerHTML = '';
+      var pt = window.MEAS.getPoint(ctx.key) || {};
+      var exp = pt.expected || ctx.expected || '';
+      var src = pt.expectedSrc || (ctx.expected ? ctx.expSrc : '') || '';
+      line.appendChild(el('span','muted','المفروض: '));
+      line.appendChild(el('b', null, exp || 'مش معروف'));
+      if (src) line.appendChild(srcBadge(src));
+      if (pt.srcName){
+        line.appendChild(el('span','muted',' — ' + pt.srcName + (pt.page ? (' ص ' + pt.page) : '')));
+        if (pt.srcUrl){
+          var a = el('a', null, 'لينك');
+          a.href = pt.srcUrl; a.target = '_blank'; a.rel = 'noreferrer';
+          a.style.cssText = 'font-size:12px;margin-inline-start:6px;color:var(--brand2)';
+          line.appendChild(a);
+        }
+      }
+    }
+    paint();
+    var btns = el('div');
+    btns.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center';
+    var inp = el('input');
+    inp.type = 'text'; inp.placeholder = 'اكتب القراءة';
+    inp.style.cssText = 'width:92px;padding:4px 7px;font-family:Consolas,monospace;direction:ltr;background:#0c1116;color:var(--ink);border:1px solid var(--line);border-radius:7px';
+    var saved = window.MEAS.getPoint(ctx.key);
+    if (saved && saved.value) inp.value = saved.value;
+    function mk(label, fn){
+      var b = el('button', null, label);
+      b.style.cssText = 'padding:4px 9px;border-radius:7px;font-size:12px;font-weight:600;cursor:pointer;border:1px solid var(--line);background:#141a21;color:var(--ink)';
+      b.addEventListener('click', fn);
+      return b;
+    }
+    function setState(st, val){
+      var pt = window.MEAS.getPoint(ctx.key) || {};
+      pt.state = st;
+      if (val !== undefined) pt.value = val;
+      pt.net = ctx.net; pt.ref = ctx.ref; pt.pin = ctx.pin; pt.at = Date.now();
+      if (!pt.expected && ctx.expected){ pt.expected = ctx.expected; pt.expectedSrc = ctx.expSrc; }
+      window.MEAS.setPoint(ctx.key, pt);
+      paint(); paintRes();
+      if (onChange) onChange(pt);
+    }
+    btns.appendChild(mk('موجود', function(){ setState('present'); }));
+    btns.appendChild(mk('مش موجود', function(){ setState('missing'); }));
+    btns.appendChild(inp);
+    btns.appendChild(mk('حفظ القراءة', function(){ setState('value', inp.value.trim()); }));
+    var dsBtn = mk('دور على الداتاشيت', function(){ datasheetLookup(ctx, paint, wrap); });
+    dsBtn.style.borderColor = 'var(--brand)'; dsBtn.style.color = 'var(--brand2)';
+    btns.appendChild(dsBtn);
+    wrap.appendChild(line); wrap.appendChild(btns);
+    var res = el('div','muted');
+    res.style.cssText = 'font-size:12px;margin-top:3px';
+    function paintRes(){
+      var pt = window.MEAS.getPoint(ctx.key);
+      if (!pt || !pt.state){ res.textContent = ''; return; }
+      res.textContent = pt.state === 'present' ? 'مسجّل: موجود' : (pt.state === 'missing' ? 'مسجّل: مش موجود' : ('مسجّل: ' + (pt.value || '')));
+      res.style.color = pt.state === 'missing' ? '#f87171' : '#34d399';
+    }
+    paintRes();
+    wrap.appendChild(res);
+    return wrap;
+  }
+
   function buildChecklistInto(td, r){
     td.innerHTML = '';
     if (!r.net){
@@ -1564,7 +1713,7 @@ window.AI = (function(){
     hd.textContent = 'نقاط الفحص على ' + r.net + ' — الأرجح سببًا الأول';
     td.appendChild(hd);
     var tb = el('table');
-    tb.innerHTML = '<thead><tr><th>#</th><th>النوع</th><th>التصميم</th><th>القيمة</th><th>الإحداثيات</th><th>ليه</th></tr></thead>';
+    tb.innerHTML = '<thead><tr><th>#</th><th>النوع</th><th>التصميم</th><th>القيمة</th><th>الإحداثيات</th><th>المفروض / قرارك</th><th>ليه</th></tr></thead>';
     var tbody = el('tbody');
     items.forEach(function(it, i){
       var tr = el('tr');
@@ -1575,6 +1724,13 @@ window.AI = (function(){
       tr.appendChild(tdRef);
       tr.appendChild(el('td','mono', it.value || it.other || '—'));
       tr.appendChild(el('td','mono', it.coords || '—'));
+      var tdAct = el('td');
+      var comp = (S.bv && S.bv.comp[it.ref]) || {};
+      tdAct.appendChild(expectedBlock({
+        key:pKey(r.net, it.ref, it.pin), net:r.net, ref:it.ref, pin:it.pin || '',
+        expected:it.expected || '', expSrc:it.expSrc || '', part:comp.v || ''
+      }, function(){ if (typeof verdict === 'function') {} }));
+      tr.appendChild(tdAct);
       tr.appendChild(el('td','muted', it.why || ''));
       tbody.appendChild(tr);
     });
@@ -1716,6 +1872,14 @@ window.AI = (function(){
       if (r.model && r.model.ref && refTxt && r.model.ref.toUpperCase() !== String(refTxt).toUpperCase()){
         tdPt.innerHTML += '<div class="muted">الموديل: <span class="tag">' + esc(r.model.ref) + (r.model.pin ? ':' + esc(r.model.pin) : '') + '</span></div>';
       }
+      var actWrap = el('div');
+      actWrap.style.cssText = 'margin-top:6px';
+      actWrap.appendChild(expectedBlock({
+        key:pKey(r.net, '', r.stage.key), net:r.net, ref:'', pin:'',
+        expected:(r.lo + '–' + r.hi + ' V'), expSrc:(r.rangeSrc === 'file' ? 'file' : 'generic'),
+        part:''
+      }, function(){ verdict(); }));
+      tdPt.appendChild(actWrap);
       tr.appendChild(tdPt);
 
       // reading
@@ -2211,4 +2375,4 @@ window.AI = (function(){
 })();
 
 </script></body>
-      </html>
+               </html>
