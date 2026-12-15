@@ -708,18 +708,76 @@ window.FAULT = (function(){
 
 </script>
 <script>
-/* Gemini API panel. The key stays in this browser (localStorage) and goes only to Google. */
+/* Multi-provider AI panel. Connections live in this browser (localStorage) and are sent only to their own provider. */
 window.AI = (function(){
   "use strict";
-  var KEY_STORE = 'schematic_gemini_key_v1';
-  var MODEL_STORE = 'schematic_gemini_model_v1';
-  var COUNT_STORE = 'schematic_gemini_calls_v1';
-  var DEFAULT_MODEL = 'gemini-3.1-flash-lite';          // Flash Lite: 500/day, 15 RPM on the free tier
-  var SUGGESTED = ['gemini-3.1-flash-lite','gemini-3.5-flash-lite','gemini-2.5-flash-lite','gemini-2.0-flash-lite','gemini-3.8-flash'];
-  var BASE = 'https://generativelanguage.googleapis.com/v1beta/';
+  var CONN_STORE = 'schematic_ai_conns_v1';
+  var ACTIVE_STORE = 'schematic_ai_active_v1';
+  var COUNT_STORE = 'schematic_ai_calls_v1';
+  var OLD_KEY = 'schematic_gemini_key_v1';
+  var OLD_MODEL = 'schematic_gemini_model_v1';
 
-  function getModel(){ try { return localStorage.getItem(MODEL_STORE) || DEFAULT_MODEL; } catch(e){ return DEFAULT_MODEL; } }
-  function setModel(m){ try { localStorage.setItem(MODEL_STORE, m); } catch(e){} }
+  var GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+  var DEFAULT_MODEL = 'gemini-3.1-flash-lite';
+  var SUGGESTED = ['gemini-3.1-flash-lite','gemini-3.5-flash-lite','gemini-2.5-flash-lite','gemini-2.0-flash-lite','gemini-3.8-flash'];
+
+  function read(){ try { return JSON.parse(localStorage.getItem(CONN_STORE) || '[]'); } catch(e){ return []; } }
+  function write(list){ try { localStorage.setItem(CONN_STORE, JSON.stringify(list)); } catch(e){} }
+
+  function newId(){ return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2,6); }
+
+  function geminiDefault(){
+    return {id:'gemini-default', label:'Gemini', provider:'gemini', baseUrl:GEMINI_BASE, key:'', model:DEFAULT_MODEL};
+  }
+
+  /* one-time migration from the old single Gemini key */
+  function conns(){
+    var list = read();
+    if (!list.length){
+      var k = '';
+      try { k = localStorage.getItem(OLD_KEY) || ''; } catch(e){}
+      var m = DEFAULT_MODEL;
+      try { m = localStorage.getItem(OLD_MODEL) || DEFAULT_MODEL; } catch(e){}
+      var g = geminiDefault();
+      g.key = k; g.model = m;
+      list = [g];
+      write(list);
+    }
+    return list;
+  }
+
+  function activeId(){
+    try {
+      var id = localStorage.getItem(ACTIVE_STORE);
+      if (id && conns().some(function(c){ return c.id === id; })) return id;
+    } catch(e){}
+    var first = conns()[0];
+    return first ? first.id : '';
+  }
+  function setActive(id){ try { localStorage.setItem(ACTIVE_STORE, id); } catch(e){} }
+
+  function active(){
+    var list = conns(), id = activeId();
+    for (var i=0;i<list.length;i++) if (list[i].id === id) return list[i];
+    return list[0] || null;
+  }
+
+  function saveConn(c){
+    var list = conns();
+    if (!c.id) c.id = newId();
+    var found = false;
+    for (var i=0;i<list.length;i++) if (list[i].id === c.id){ list[i] = c; found = true; }
+    if (!found) list.push(c);
+    write(list);
+    setActive(c.id);
+    return c;
+  }
+  function delConn(id){
+    var list = conns().filter(function(c){ return c.id !== id; });
+    if (!list.length) list = [geminiDefault()];
+    write(list);
+    if (activeId() === id) setActive(list[0].id);
+  }
 
   function today(){ var d = new Date(); return d.getFullYear()+'-'+(d.getMonth()+1)+'-'+d.getDate(); }
   function callsToday(){
@@ -734,10 +792,12 @@ window.AI = (function(){
     } catch(e){}
   }
 
-  function getKey(){ try { return localStorage.getItem(KEY_STORE) || ''; } catch(e){ return ''; } }
-  function setKey(k){ try { localStorage.setItem(KEY_STORE, k.trim()); } catch(e){} }
-  function clearKey(){ try { localStorage.removeItem(KEY_STORE); } catch(e){} }
-  function hasKey(){ return !!getKey(); }
+  function hasKey(){ var c = active(); return !!(c && c.key); }
+
+  function base(c){
+    var b = (c.baseUrl || (c.provider === 'gemini' ? GEMINI_BASE : '')).replace(/\/+$/, '');
+    return b;
+  }
 
   function summarise(bv, pages){
     var out = [];
@@ -748,9 +808,7 @@ window.AI = (function(){
       out.push('TOP RAILS (name: pad count):');
       rails.forEach(function(n){ out.push('  ' + n + ': ' + bv.nets[n].length); });
     }
-    if (pages && pages.length){
-      out.push('SCHEMATIC PAGES: ' + pages.length);
-    }
+    if (pages && pages.length) out.push('SCHEMATIC PAGES: ' + pages.length);
     return out.join('\n');
   }
 
@@ -768,7 +826,7 @@ window.AI = (function(){
   function buildPrompt(kind, question, bv, pages){
     var head = 'You are helping a laptop board-repair technician. Answer only from the material below. '
       + 'If something is not in the material, say so instead of inventing it.\n\n';
-    var body = summarise(bv, pages) + '\n\nSCHEMATIC TEXT:\n' + schematicText(pages);
+    var body = summarise(bv, pages) + '\n\nSCHEMATIC TEXT:\n' + schematicText(pages || []);
     var ask;
     if (kind === 'sequence'){
       ask = 'TASK: produce the power-up sequence for this board as JSON only, no prose, no markdown fences.\n'
@@ -809,66 +867,84 @@ window.AI = (function(){
     return head + body + '\n' + ask;
   }
 
+  function httpErr(res, msg, model){
+    if (res.status === 404) return new Error('NO_MODEL: ' + (model || '') + ' — ' + msg);
+    if (res.status === 400 || res.status === 401 || res.status === 403) return new Error('BAD_KEY: ' + msg);
+    if (res.status === 429) return new Error('QUOTA: ' + msg);
+    return new Error('HTTP_' + res.status + ': ' + msg);
+  }
+
   async function listModels(){
-    var key = getKey();
-    if (!key) throw new Error('NO_KEY');
-    var res;
-    try {
-      res = await fetch(BASE + 'models?pageSize=200', {headers:{'x-goog-api-key': key}});
-    } catch(e){ throw new Error('NETWORK'); }
-    if (!res.ok){
-      var m = '';
-      try { var j = await res.json(); m = (j.error && j.error.message) || ''; } catch(e){}
-      if (res.status === 400 || res.status === 403) throw new Error('BAD_KEY: ' + m);
-      if (res.status === 429) throw new Error('QUOTA: ' + m);
-      throw new Error('HTTP_' + res.status + ': ' + m);
+    var c = active();
+    if (!c || !c.key) throw new Error('NO_KEY');
+    var res, url;
+    if (c.provider === 'gemini'){
+      url = base(c) + '/models?pageSize=200';
+      try { res = await fetch(url, {headers:{'x-goog-api-key': c.key}}); } catch(e){ throw new Error('NETWORK'); }
+      if (!res.ok){ var m=''; try { var j = await res.json(); m = (j.error && j.error.message) || ''; } catch(e){} throw httpErr(res, m, c.model); }
+      var data = await res.json();
+      return (data.models || []).filter(function(x){ return (x.supportedGenerationMethods||[]).indexOf('generateContent') >= 0; })
+        .map(function(x){ return String(x.name||'').replace(/^models\//,''); });
     }
-    var data = await res.json();
-    return (data.models || []).filter(function(m){
-      return (m.supportedGenerationMethods || []).indexOf('generateContent') >= 0;
-    }).map(function(m){ return String(m.name || '').replace(/^models\//,''); });
+    url = base(c) + '/models';
+    try { res = await fetch(url, {headers:{'Authorization':'Bearer ' + c.key}}); } catch(e){ throw new Error('NETWORK'); }
+    if (!res.ok){ var m2=''; try { var j2 = await res.json(); m2 = (j2.error && (j2.error.message||j2.error)) || ''; } catch(e){} throw httpErr(res, String(m2), c.model); }
+    var d2 = await res.json();
+    var arr = d2.data || d2.models || [];
+    return arr.map(function(x){ return String(x.id || x.name || ''); }).filter(function(x){ return !!x; });
   }
 
   async function call(text){
-    var key = getKey();
-    if (!key) throw new Error('NO_KEY');
-    var model = getModel();
-    var res;
+    var c = active();
+    if (!c || !c.key) throw new Error('NO_KEY');
+    if (!c.model) throw new Error('NO_MODEL: (فاضي) — اكتب اسم الموديل في الإعدادات');
+    var res, body;
+    if (c.provider === 'gemini'){
+      try {
+        res = await fetch(base(c) + '/models/' + encodeURIComponent(c.model) + ':generateContent', {
+          method:'POST',
+          headers:{'Content-Type':'application/json','x-goog-api-key': c.key},
+          body: JSON.stringify({contents:[{parts:[{text:text}]}], generationConfig:{temperature:0.2, maxOutputTokens:4096}})
+        });
+      } catch(e){ throw new Error('NETWORK'); }
+      if (!res.ok){ var m=''; try { var j = await res.json(); m = (j.error && j.error.message) || ''; } catch(e){} throw httpErr(res, m, c.model); }
+      var data = await res.json();
+      var cand = data.candidates && data.candidates[0];
+      var parts = (cand && cand.content && cand.content.parts) || [];
+      bumpCalls();
+      return parts.map(function(p){ return p.text || ''; }).join('\n').trim();
+    }
+    /* OpenAI-compatible: POST {base}/chat/completions */
     try {
-      res = await fetch(BASE + 'models/' + encodeURIComponent(model) + ':generateContent', {
+      res = await fetch(base(c) + '/chat/completions', {
         method:'POST',
-        headers:{'Content-Type':'application/json','x-goog-api-key': key},
-        body: JSON.stringify({contents:[{parts:[{text:text}]}], generationConfig:{temperature:0.2, maxOutputTokens:4096}})
+        headers:{'Content-Type':'application/json','Authorization':'Bearer ' + c.key},
+        body: JSON.stringify({model:c.model, temperature:0.2, messages:[{role:'user', content:text}]})
       });
     } catch(e){ throw new Error('NETWORK'); }
-    if (!res.ok){
-      var msg = '';
-      try { var j = await res.json(); msg = (j.error && j.error.message) || ''; } catch(e){}
-      if (res.status === 404) throw new Error('NO_MODEL: ' + model + ' — ' + msg);
-      if (res.status === 400 || res.status === 403) throw new Error('BAD_KEY: ' + msg);
-      if (res.status === 429) throw new Error('QUOTA: ' + msg);
-      throw new Error('HTTP_' + res.status + ': ' + msg);
-    }
+    if (!res.ok){ var m2=''; try { var j2 = await res.json(); m2 = (j2.error && (j2.error.message || j2.error)) || ''; } catch(e){} throw httpErr(res, String(m2), c.model); }
+    var d2 = await res.json();
+    var ch = d2.choices && d2.choices[0];
+    var content = (ch && ch.message && ch.message.content) || (ch && ch.text) || '';
     bumpCalls();
-    var data = await res.json();
-    var cand = data.candidates && data.candidates[0];
-    var parts = (cand && cand.content && cand.content.parts) || [];
-    return parts.map(function(p){ return p.text || ''; }).join('\n').trim();
+    return String(content).trim();
   }
 
   function errText(e){
     var m = String(e && e.message || e);
-    if (m.indexOf('NO_KEY') === 0) return 'ما فيه مفتاح API محفوظ. الصق المفتاح في الإعدادات فوق — باقي الأداة شغالة عادي بدونه.';
-    if (m.indexOf('BAD_KEY') === 0) return 'المفتاح مرفوض أو مش مفعّل لهذا الموديل. راجع المفتاح في Google AI Studio.';
-    if (m.indexOf('NO_MODEL') === 0) return 'الموديل المختار مش متاح لمفتاحك. اضغط «تحقق من الموديلات المتاحة» واختار واحد من القائمة. (' + m.slice(10) + ')';
-    if (m.indexOf('QUOTA') === 0) return 'تجاوزت حصة الاستخدام (quota) أو حدود الدقيقة على مفتاحك. الفلاش العادي عليه 20 طلب في اليوم بس — استخدم Flash Lite (500 في اليوم، 15 في الدقيقة) أو استنى.';
-    if (m.indexOf('NETWORK') === 0) return 'ما قدرتش أوصل لخدمة Gemini (شبكة أو حجب). جرّب تاني.';
+    if (m.indexOf('NO_KEY') === 0) return 'ما فيه مفتاح محفوظ للاتصال المختار. ضيف المفتاح في الإعدادات — باقي الأداة شغالة عادي بدونه.';
+    if (m.indexOf('BAD_KEY') === 0) return 'المفتاح مرفوض أو مش مفعّل للموديل ده عند المزوّد. راجع المفتاح وعنوان الـ endpoint.';
+    if (m.indexOf('NO_MODEL') === 0) return 'الموديل مش متاح على الاتصال ده. اضغط «تحقق من الموديلات المتاحة» واختار واحد، أو اكتب اسم الموديل الصح. (' + m.slice(10, 90) + ')';
+    if (m.indexOf('QUOTA') === 0) return 'تجاوزت حصة الاستخدام أو حدود الدقيقة على المفتاح ده. استنى أو غيّر الاتصال.';
+    if (m.indexOf('NETWORK') === 0) return 'ما قدرتش أوصل لمزوّد الموديل (شبكة، حجب، أو عنوان endpoint غلط).';
     return 'خطأ من الخدمة: ' + m;
   }
 
-  return {hasKey:hasKey, getKey:getKey, setKey:setKey, clearKey:clearKey, call:call, listModels:listModels,
-          buildPrompt:buildPrompt, buildModelPrompt:buildModelPrompt, buildFaultPrompt:buildFaultPrompt, summarise:summarise, errText:errText,
-          getModel:getModel, setModel:setModel, SUGGESTED:SUGGESTED, DEFAULT_MODEL:DEFAULT_MODEL, callsToday:callsToday};
+  return {conns:conns, active:active, activeId:activeId, setActive:setActive, saveConn:saveConn, delConn:delConn,
+          newId:newId, geminiDefault:geminiDefault, GEMINI_BASE:GEMINI_BASE,
+          hasKey:hasKey, call:call, listModels:listModels, buildPrompt:buildPrompt, buildModelPrompt:buildModelPrompt,
+          buildFaultPrompt:buildFaultPrompt, summarise:summarise, errText:errText,
+          SUGGESTED:SUGGESTED, DEFAULT_MODEL:DEFAULT_MODEL, callsToday:callsToday};
 })();
 
 </script>
@@ -1726,76 +1802,101 @@ window.AI = (function(){
     var host = $('aicard');
     host.hidden = false;
     host.innerHTML = '';
+    function inpCss(){ return 'padding:7px 10px;border:1px solid var(--line);border-radius:8px;font-size:13px;width:100%'; }
+    function btn(label, primary, fn){
+      var b = el('button', null, label);
+      b.style.cssText = 'padding:7px 13px;border-radius:8px;cursor:pointer;font-size:12.5px;font-weight:600;'
+        + (primary ? 'border:0;background:var(--brand);color:#fff' : 'border:1px solid var(--brand);background:#fff;color:var(--brand)');
+      b.addEventListener('click', fn);
+      return b;
+    }
+
     var h = el('div');
     h.style.cssText = 'font-weight:600;font-size:16px;margin-bottom:4px';
-    h.textContent = 'مساعد Gemini (اختياري)';
+    h.textContent = 'مساعد الموديل (اختياري)';
     host.appendChild(h);
-    host.appendChild(el('div','muted','المفتاح بيتخزن في المتصفح ده بس وبيتبعت لـ Google بس. ما فيه مفتاح مضمّن في الأداة، وكل حاجة تانية شغالة من غيره.'));
+    host.appendChild(el('div','muted','الاتصالات والمفاتيح بتتخزن في المتصفح ده بس، وكل اتصال بيتبعت لمزوّده هو. ما فيه مفتاح مضمّن في الأداة، وكل حاجة تانية شغالة من غيره.'));
 
-    var row = el('div');
-    row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center';
-    var inp = el('input');
-    inp.type = 'password'; inp.placeholder = 'Gemini API key';
-    inp.value = window.AI.hasKey() ? '••••••••••••••••' : '';
-    inp.style.cssText = 'flex:1 1 260px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;direction:ltr;font-family:Consolas,monospace';
-    var save = el('button', null, 'حفظ المفتاح');
-    var del = el('button', null, 'حذف المفتاح');
-    [save, del].forEach(function(b){ b.style.cssText = 'padding:8px 14px;border-radius:8px;border:1px solid var(--brand);background:#fff;color:var(--brand);cursor:pointer;font-size:13px;font-weight:600'; });
-    save.addEventListener('click', function(){
-      var v = inp.value.trim();
-      if (!v || v.indexOf('•') === 0){ setAiOut('اكتب المفتاح الأول.'); return; }
-      window.AI.setKey(v);
-      inp.value = '••••••••••••••••';
-      setAiOut('تم حفظ المفتاح في المتصفح.');
-    });
-    del.addEventListener('click', function(){ window.AI.clearKey(); inp.value=''; setAiOut('تم حذف المفتاح من المتصفح.'); });
-    row.appendChild(inp); row.appendChild(save); row.appendChild(del);
-    host.appendChild(row);
+    var list = window.AI.conns();
+    var cur = window.AI.active();
 
-    var mrow = el('div');
-    mrow.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center';
-    var lab = el('span','muted','الموديل:');
+    var r1 = el('div');
+    r1.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center';
     var sel = document.createElement('select');
-    sel.style.cssText = 'padding:7px 10px;border:1px solid var(--line);border-radius:8px;font-family:Consolas,monospace;direction:ltr;min-width:250px';
-    var opts = window.AI.SUGGESTED.slice();
-    if (opts.indexOf(window.AI.getModel()) < 0) opts.unshift(window.AI.getModel());
-    opts.forEach(function(m){
+    sel.id = 'aiConnSel';
+    sel.style.cssText = 'padding:7px 10px;border:1px solid var(--line);border-radius:8px;min-width:280px;direction:ltr;font-family:Consolas,monospace';
+    list.forEach(function(cc){
       var o = document.createElement('option');
-      o.value = m; o.textContent = m + (/-lite/.test(m) ? '  (500/يوم)' : '  (20/يوم)');
-      if (m === window.AI.getModel()) o.selected = true;
+      o.value = cc.id;
+      o.textContent = (cc.label || cc.provider) + ' — ' + cc.provider + ' — ' + (cc.model || 'بدون موديل');
+      if (cur && cc.id === cur.id) o.selected = true;
       sel.appendChild(o);
     });
-    sel.addEventListener('change', function(){ window.AI.setModel(sel.value); setAiOut('الموديل: ' + sel.value); });
-    var check = el('button', null, 'تحقق من الموديلات المتاحة');
-    check.style.cssText = 'padding:7px 12px;border-radius:8px;border:1px solid var(--brand);background:#fff;color:var(--brand);cursor:pointer;font-size:12.5px;font-weight:600';
-    check.addEventListener('click', async function(){
-      setAiOut('بجيب الموديلات المتاحة لمفتاحك…');
-      try {
-        var list = await window.AI.listModels();
-        if (!list.length){ setAiOut('المفتاح رجّع قائمة فاضية.'); return; }
-        sel.innerHTML = '';
-        var lite = list.filter(function(m){ return /lite/.test(m); });
-        var rest = list.filter(function(m){ return !/lite/.test(m); });
-        lite.concat(rest).forEach(function(m){
-          var o = document.createElement('option');
-          o.value = m; o.textContent = m + (/-lite/.test(m) ? '  (موصى به)' : '');
-          sel.appendChild(o);
-        });
-        var pick = lite.filter(function(m){ return /flash-lite/.test(m); })[0] || lite[0] || list[0];
-        sel.value = pick; window.AI.setModel(pick);
-        setAiOut('الموديلات المتاحة: ' + list.length + ' — اخترت ' + pick + '. (طلبات النهاردة: ' + window.AI.callsToday() + ')');
-      } catch(e){ setAiOut(window.AI.errText(e)); }
+    sel.addEventListener('change', function(){ window.AI.setActive(sel.value); renderAiCard(); });
+    r1.appendChild(sel);
+    r1.appendChild(btn('+ اتصال جديد', false, function(){
+      window.AI.saveConn({label:'اتصال جديد', provider:'openai', baseUrl:'https://api.openai.com/v1', key:'', model:''});
+      setAiOut('اتصال جديد اتضاف — املأ بياناته واحفظه.');
+      renderAiCard();
+    }));
+    host.appendChild(r1);
+
+    var c = cur ? JSON.parse(JSON.stringify(cur)) : window.AI.geminiDefault();
+    var grid = el('div');
+    grid.style.cssText = 'display:grid;grid-template-columns:auto 1fr;gap:6px 10px;margin-top:10px;align-items:center';
+    function field(label, input){ grid.appendChild(el('div','muted',label)); grid.appendChild(input); }
+
+    var nameIn = el('input'); nameIn.value = c.label || ''; nameIn.placeholder = 'اسم الاتصال'; nameIn.style.cssText = inpCss();
+    var provSel = document.createElement('select');
+    [['gemini','Gemini (Google AI Studio)'],['openai','OpenAI-compatible (OpenAI, OpenRouter, Groq, Ollama…)']].forEach(function(pp){
+      var o = document.createElement('option'); o.value = pp[0]; o.textContent = pp[1];
+      if (c.provider === pp[0]) o.selected = true;
+      provSel.appendChild(o);
     });
-    mrow.appendChild(lab); mrow.appendChild(sel); mrow.appendChild(check);
-    host.appendChild(mrow);
-    host.appendChild(el('div','muted','افتراضي: Flash Lite (حصة 500 طلب في اليوم، 15 في الدقيقة) بدل الفلاش العادي (20 في اليوم) عشان ما تحرقش حصتك على تحليل واحد.'));
+    provSel.style.cssText = inpCss();
+    var baseIn = el('input'); baseIn.value = c.baseUrl || ''; baseIn.placeholder = 'https://...'; baseIn.style.cssText = inpCss() + 'direction:ltr;text-align:left';
+    var keyIn = el('input'); keyIn.type = 'password'; keyIn.value = c.key || ''; keyIn.placeholder = 'API key'; keyIn.style.cssText = inpCss() + 'direction:ltr;text-align:left';
+    var modelIn = el('input'); modelIn.value = c.model || ''; modelIn.placeholder = 'اسم الموديل'; modelIn.style.cssText = inpCss() + 'direction:ltr;text-align:left';
+    field('الاسم', nameIn); field('المزوّد', provSel); field('عنوان الـ API (base URL)', baseIn); field('المفتاح', keyIn); field('الموديل', modelIn);
+    host.appendChild(grid);
+    if (!baseIn.value) baseIn.value = (provSel.value === 'gemini') ? window.AI.GEMINI_BASE : 'https://api.openai.com/v1';
+    provSel.addEventListener('change', function(){
+      if (provSel.value === 'gemini' && baseIn.value.indexOf('googleapis') < 0) baseIn.value = window.AI.GEMINI_BASE;
+      if (provSel.value === 'openai' && baseIn.value.indexOf('googleapis') >= 0) baseIn.value = 'https://api.openai.com/v1';
+    });
+
+    var r2 = el('div');
+    r2.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px';
+    r2.appendChild(btn('حفظ الاتصال', true, function(){
+      var conn = {id:c.id, label:(nameIn.value.trim() || 'اتصال'), provider:provSel.value,
+                  baseUrl:baseIn.value.trim(), key:keyIn.value.trim(), model:modelIn.value.trim()};
+      window.AI.saveConn(conn);
+      setAiOut('تم حفظ الاتصال «' + conn.label + '» — ' + conn.provider + ' / ' + (conn.model || 'بدون موديل') + '.');
+      renderAiCard();
+    }));
+    r2.appendChild(btn('تحقق من الموديلات المتاحة', false, async function(){
+      setAiOut('بجيب الموديلات المتاحة من المزوّد…');
+      try {
+        var ms = await window.AI.listModels();
+        if (!ms.length){ setAiOut('المزوّد رجّع قائمة فاضية.'); return; }
+        var pick = ms.filter(function(m){ return /flash-lite|lite|mini|small/i.test(m); })[0] || ms[0];
+        modelIn.value = pick;
+        setAiOut('الموديلات المتاحة (' + ms.length + '): ' + ms.slice(0,25).join(', ')
+          + '\nاقتراح: ' + pick + ' — اتحط في خانة الموديل، اضغط «حفظ الاتصال». (طلبات النهاردة: ' + window.AI.callsToday() + ')');
+      } catch(e){ setAiOut(window.AI.errText(e)); }
+    }));
+    if (list.length > 1){
+      r2.appendChild(btn('حذف الاتصال', false, function(){
+        window.AI.delConn(c.id);
+        setAiOut('تم حذف الاتصال.');
+        renderAiCard();
+      }));
+    }
+    host.appendChild(r2);
 
     var actions = el('div');
-    actions.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:10px';
-    var gen = el('button', null, 'اقترح تسلسل الباور بالموديل');
-    gen.style.cssText = 'padding:9px 16px;border-radius:8px;border:0;background:var(--brand);color:#fff;cursor:pointer;font-weight:600;font-size:13.5px';
-    gen.addEventListener('click', function(){ runAi('sequence', ''); });
-    actions.appendChild(gen);
+    actions.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:12px';
+    actions.appendChild(btn('اقترح تسلسل الباور بالموديل', true, function(){ runAi('sequence', ''); }));
     host.appendChild(actions);
 
     var qrow = el('div');
@@ -1803,9 +1904,7 @@ window.AI = (function(){
     var q = el('input');
     q.type = 'text'; q.placeholder = 'اسأل عن البورد المحمّل… مثال: فين +3VALW وبيتولد من إيه؟';
     q.style.cssText = 'flex:1 1 300px;padding:9px 11px;border:1px solid var(--line);border-radius:8px';
-    var ask = el('button', null, 'اسأل');
-    ask.style.cssText = 'padding:9px 18px;border-radius:8px;border:1px solid var(--brand);background:#fff;color:var(--brand);cursor:pointer;font-weight:600';
-    ask.addEventListener('click', function(){ if (q.value.trim()) runAi('question', q.value.trim()); });
+    var ask = btn('اسأل', false, function(){ if (q.value.trim()) runAi('question', q.value.trim()); });
     q.addEventListener('keydown', function(e){ if (e.key === 'Enter' && q.value.trim()) runAi('question', q.value.trim()); });
     qrow.appendChild(q); qrow.appendChild(ask);
     var brief = el('button', null, 'اسأل إنستنكت (نسخ الموجز)');
