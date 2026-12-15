@@ -1978,6 +1978,7 @@ conf.style.background = st === 'missing' ? '#22100f' : '#0d2018';
 conf.style.color = st === 'missing' ? '#f87171' : '#34d399';
 paint(); paintRes();
 if (onChange){ try { onChange(pt); } catch(e){} }
+if (window.__updateStuck){ try { window.__updateStuck(); } catch(e){} }
 autoInterpret({key:ctx.key, net:ctx.net, ref:ctx.ref, pin:ctx.pin, stage:ctx.stage || '',
 expected:(window.MEAS.getPoint(ctx.key) || {}).expected || ctx.expected || '',
 state:pt.state, value:pt.value || '', suspects:ctx.suspects || ''});
@@ -2150,6 +2151,48 @@ bh.style.cssText = 'border:1px solid ' + (lvl==='none' ? '#6d2f2c' : '#2a4a63') 
 bh.innerHTML = '<b>' + esc(lv.t) + '</b><div class="muted">' + esc(lv.d) + '</div>';
 host.appendChild(bh);
 if (lvl === 'none'){ renderModelOnly(host); return; }
+var sumBox = el('div');
+sumBox.id = 'stuckSummary';
+host.appendChild(sumBox);
+window.__updateStuck = function(){
+sumBox.innerHTML = '';
+var all = window.MEAS.allPoints();
+var first = null;
+STAGES.forEach(function(st){
+if (first) return;
+var found = null;
+Object.keys(all).forEach(function(k){
+if (found) return;
+if (k.split('|')[2] === st.key && all[k].state === 'missing') found = all[k];
+});
+if (found) first = {stage:st, pt:found};
+});
+if (!first) return;
+var netPt = null;
+STAGES.forEach(function(st){ if (st.key === first.stage.key){ } });
+var net = '';
+try { net = pickNet({bv:S.bv}, first.stage.net, first.stage.ex) ? pickNet({bv:S.bv}, first.stage.net, first.stage.ex).net : ''; } catch(e){}
+var box = el('div');
+box.style.cssText = 'border:1px solid #6d2f2c;background:#22100f;border-radius:9px;padding:9px 11px;margin-bottom:10px;font-size:13.5px';
+box.appendChild(el('div', null, 'المرحلة المتوقفة: ' + first.stage.ar + (net ? (' — ' + net) : '')));
+box.appendChild(el('div','muted','الخطوة التالية من المرحلة دي لوحدها: ' + first.stage.gen));
+if (S.bv && net){
+var sus = window.FAULT.rank(S.bv, S.pinNet, net).slice(0, 4);
+if (sus.length){
+var line = el('div','muted','ابدأ بـ: ');
+sus.forEach(function(s2, i){
+if (i) line.appendChild(document.createTextNode(' ← '));
+var t = el('span','tag click', s2.ref + (s2.pin ? ':' + s2.pin : ''));
+t.addEventListener('click', function(){ if ($('q')) { $('q').value = s2.ref; doSearch(); } });
+line.appendChild(t);
+});
+box.appendChild(line);
+}
+}
+box.appendChild(el('div','muted','باقي المراحل لسه ما اتقاستش — مش محسوبة سليمة ولا بايظة.'));
+sumBox.appendChild(box);
+};
+window.__updateStuck();
 var built = buildStages();
 var rows = built.rows;
 if (S.aiStages && S.aiStages.length){
@@ -2312,7 +2355,7 @@ tdVerdict.appendChild(el('div','muted','التالي: ' + r.stage.gen));
 var l2 = suspectsLine(); if (l2) tdVerdict.appendChild(l2);
 }
 } else if (!stuck){
-tdVerdict.appendChild(el('span','muted','—'));
+tdVerdict.appendChild(el('span','muted','لسه ما اتقاستش'));
 }
 if (stuck){
 tdVerdict.appendChild(el('div','muted','التالي: ' + r.stage.gen));
