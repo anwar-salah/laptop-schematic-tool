@@ -1898,14 +1898,47 @@
     });
     sel.addEventListener('change', function(){ window.AI.setActive(sel.value); renderAiCard(); });
     r1.appendChild(sel);
-    r1.appendChild(btn('+ Llama (OpenRouter/Groq/Together)', false, function(){
-      window.AI.saveConn({label:'Llama', provider:'openai', baseUrl:'https://openrouter.ai/api/v1',
-                          key:'', model:'meta-llama/llama-3.3-70b-instruct'});
-      setAiOut('اتصال Llama اتضاف — حط مفتاح OpenRouter (أو غيّر العنوان لـ Groq/Together) واضغط حفظ الاتصال. مفتاح Llama منفصل تمامًا عن مفتاح Gemini.');
-      renderAiCard();
-    }));
+    /* مزوّدون جاهزون: كل واحد بعنوانه وموديله الافتراضي، والمفتاح بيتحفظ لكل اتصال لوحده */
+    var PRESETS = [
+      {label:'OpenRouter', base:'https://openrouter.ai/api/v1', model:'meta-llama/llama-3.3-70b-instruct', paid:'فيه موديلات مجانية ومدفوعة'},
+      {label:'Groq', base:'https://api.groq.com/openai/v1', model:'llama-3.3-70b-versatile', paid:'مجاني بحدود'},
+      {label:'DeepSeek', base:'https://api.deepseek.com/v1', model:'deepseek-chat', paid:'مدفوع (رصيد)'},
+      {label:'Qwen (DashScope)', base:'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', model:'qwen-plus', paid:'مدفوع/حدود مجانية'},
+      {label:'Together', base:'https://api.together.xyz/v1', model:'meta-llama/Llama-3.3-70B-Instruct-Turbo', paid:'مدفوع (رصيد)'},
+      {label:'Ollama (محلي)', base:'http://localhost:11434/v1', model:'llama3.1', paid:'محلي ومجاني — مفيش مفتاح'}
+    ];
+    var pRow = el('div');
+    pRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center';
+    pRow.appendChild(el('span','muted','مزوّد جاهز:'));
+    PRESETS.forEach(function(pr){
+      var b0 = el('button', null, pr.label);
+      b0.style.cssText = 'padding:5px 10px;border-radius:8px;border:1px solid var(--brand);background:#141a21;color:var(--brand2);font-size:12px;font-weight:700;cursor:pointer';
+      b0.title = pr.base + ' · ' + pr.model + ' · ' + pr.paid;
+      b0.addEventListener('click', function(){
+        var list0 = window.AI.conns();
+        var found = null;
+        list0.forEach(function(cc){ if (!found && (cc.baseUrl || '') === pr.base) found = cc; });
+        if (!found){
+          window.AI.saveConn({label:pr.label, provider:'openai', baseUrl:pr.base, key:'', model:pr.model});
+          list0 = window.AI.conns();
+          list0.forEach(function(cc){ if (!found && (cc.baseUrl || '') === pr.base) found = cc; });
+        }
+        if (found) window.AI.setActive(found.id);
+        setAiOut('اتصال ' + pr.label + ' اتضبط: ' + pr.base + ' · الموديل الافتراضي ' + pr.model + ' · ' + pr.paid
+          + (pr.base.indexOf('localhost') === 0 ? ' — المتصفح بيمنع طلبات http من صفحة https، فـ Ollama بيشتغل من النسخة الأوفلاين أو من صفحة على localhost.' : '')
+          + ' — المفتاح بيتحفظ للاتصال ده لوحده.');
+        renderAiCard();
+      });
+      pRow.appendChild(b0);
+    });
+    host.appendChild(pRow);
+    var paidNote = el('div','muted');
+    paidNote.style.cssText = 'font-size:12px;margin-top:4px';
+    paidNote.textContent = 'المدفوع: DeepSeek و Together و Qwen (رصيد) — المجاني بحدود: Groq و OpenRouter (موديلات free) — محلي بلا مفتاح: Ollama.';
+    host.appendChild(paidNote);
+
     r1.appendChild(btn('+ اتصال جديد', false, function(){
-      window.AI.saveConn({label:'اتصال جديد', provider:'openai', baseUrl:'https://api.openai.com/v1', key:'', model:''});
+      window.AI.saveConn({label:'اتصال جديد', provider:'openai', baseUrl:'https://api.openai.com/v1', key:''});
       setAiOut('اتصال جديد اتضاف — املأ بياناته واحفظه.');
       renderAiCard();
     }));
