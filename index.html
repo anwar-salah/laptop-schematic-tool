@@ -68,6 +68,9 @@
   .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:14px;margin-top:8px}
   .kv div:nth-child(odd){color:var(--muted);font-size:13px}
   details summary{cursor:pointer;font-size:13.5px;color:var(--brand2)}
+  #nextcard{position:sticky;top:8px;z-index:30;border-color:#2a4a63;box-shadow:0 6px 18px rgba(0,0,0,.35)}
+  #drawer{position:fixed;inset-inline-end:0;top:0;bottom:0;width:min(430px,94vw);background:var(--panel);border-inline-start:1px solid var(--line);z-index:60;overflow:auto;padding:12px}
+  #drawer[hidden]{display:none}
   #mpanel{position:fixed;left:0;top:0;bottom:0;width:330px;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;z-index:40;font-size:13.5px}
   #mpanel.collapsed{width:44px}
   #mpanel.collapsed .mpBody,#mpanel.collapsed .mpFoot,#mpanel.collapsed .mpTitle{display:none}
@@ -134,11 +137,20 @@
     <div class="chips" id="chips"></div>
   </div>
 
+  <div id="nextcard" class="card" hidden></div>
   <div id="powercard" class="card" hidden></div>
   <div id="aicard" class="card" hidden></div>
   <div id="boardcard" class="card" hidden></div>
   <div id="workshop" class="card"></div>
   <div id="out"></div>
+  <aside id="drawer" hidden>
+    <div style="display:flex;gap:8px;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <b id="drawerTitle" style="font-size:14px"></b>
+      <button id="drawerClose" style="padding:4px 10px;border-radius:8px;border:1px solid var(--line);background:#141a21;color:var(--ink);cursor:pointer">إغلاق</button>
+    </div>
+    <div id="drawerBody"></div>
+  </aside>
+  <script>document.getElementById('drawerClose').addEventListener('click', function(){ document.getElementById('drawer').hidden = true; });</script>
 </main>
 <script>
 (function(){var s=document.createElement('script');
@@ -151,4 +163,4 @@ document.head.appendChild(s);})();
 <script src="p1b.js"></script>
 <script src="p2.js"></script>
 </body>
-    </html>
+</html>
