@@ -949,7 +949,9 @@ window.MEAS = (function(){
   function add(it){
     // it: {label, net, ref, pin, lo, hi, unit, step}
     if (!it || (!it.net && !it.ref)) return;
-    if (it.lo == null || it.hi == null){
+    var kindNow = it.kind || 'V';
+    if ((it.lo == null || it.hi == null) && kindNow === 'V'){
+      /* مدى الجهد من اسم النت للجهد بس — مش للمقاومة ولا الاستمرارية ولا الديود */
       var r = rangeFromName(it.net);
       if (r){ it.lo = r.lo; it.hi = r.hi; it.unit = it.unit || r.unit; it.fromName = true; }
     }
