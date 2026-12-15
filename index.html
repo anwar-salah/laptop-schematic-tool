@@ -58,9 +58,43 @@
   .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:14px;margin-top:8px}
   .kv div:nth-child(odd){color:var(--muted);font-size:13px}
   details summary{cursor:pointer;font-size:13.5px;color:var(--brand)}
+  #mpanel{position:fixed;left:0;top:0;bottom:0;width:330px;background:#fff;border-right:1px solid var(--line);box-shadow:0 0 12px rgba(15,40,70,.08);display:flex;flex-direction:column;z-index:40;font-size:13.5px}
+  #mpanel.collapsed{width:44px}
+  #mpanel.collapsed .mpBody,#mpanel.collapsed .mpFoot,#mpanel.collapsed .mpTitle{display:none}
+  .mpTop{display:flex;align-items:center;gap:8px;padding:10px;border-bottom:1px solid var(--line);background:#f7fafc}
+  .mpTop b{font-size:14px}
+  .mpTop button{background:#fff;border:1px solid var(--line);border-radius:7px;cursor:pointer;padding:2px 8px}
+  .mpBody{flex:1;overflow:auto;padding:8px}
+  .mpRow{border:1px solid var(--line);border-radius:9px;padding:8px;margin-bottom:8px;background:#fbfcfd}
+  .mpHead{display:flex;justify-content:space-between;align-items:center;gap:6px}
+  .mpLabel{font-weight:600;font-size:13px}
+  .mpDel{background:#fff;border:1px solid #f0c0bc;color:#b3261e;border-radius:6px;cursor:pointer;width:22px;height:22px;line-height:1}
+  .mpMeta{margin:4px 0;color:var(--muted);font-size:12.5px}
+  .mpInput{display:flex;gap:6px;align-items:center}
+  .mpInput input{flex:1;padding:6px 8px;border:1px solid var(--line);border-radius:7px;font-family:Consolas,monospace;direction:ltr;text-align:left}
+  .mpBadge{font-size:11.5px;padding:2px 7px;border-radius:99px;background:#eef3f8;color:var(--muted);white-space:nowrap}
+  .mpBadge.ok{background:#e8f7ee;color:#1a7f4b}
+  .mpBadge.bad{background:#fdeceb;color:#b3261e}
+  .mpEmpty{color:var(--muted);font-size:12.5px;padding:6px}
+  .mpFoot{border-top:1px solid var(--line);padding:8px;display:flex;gap:6px;flex-wrap:wrap;background:#f7fafc}
+  .mpFoot button{flex:1;padding:6px 8px;border-radius:7px;border:1px solid var(--brand);background:#fff;color:var(--brand);cursor:pointer;font-size:12.5px;font-weight:600}
+  body{padding-left:330px}
+  @media (max-width:900px){ body{padding-left:0} #mpanel{width:100%;height:auto;bottom:auto;top:auto;position:static;box-shadow:none;border-right:0;border-bottom:1px solid var(--line)} }
+  .aiOut{white-space:pre-wrap;background:#fbfcfd;border:1px solid var(--line);border-radius:9px;padding:10px;margin-top:8px;font-size:13.5px;max-height:420px;overflow:auto}
+  .aiNote{background:#fffaf0;border:1px solid #f0d8b0;border-radius:9px;padding:8px 10px;font-size:12.5px;margin-top:8px}
+  .cmp td.miss{background:#fdf7f6}
 </style>
 </head>
 <body>
+<aside id="mpanel">
+  <div class="mpTop"><button id="mpToggle" title="تصغير/تكبير">⇔</button><b>القياسات</b><span class="tag" id="mpCount">0</span></div>
+  <div class="mpBody"><div id="mpList"></div></div>
+  <div class="mpFoot">
+    <button id="mpExportTxt">تصدير TXT</button>
+    <button id="mpExportCsv">تصدير CSV</button>
+    <button id="mpClear">مسح الكل</button>
+  </div>
+</aside>
 <header><h1>فاحص المخططات <span>PDF + بوردفيو · كل الحساب في المتصفح · أوفلاين</span></h1></header>
 <main>
   <div class="card">
@@ -90,14 +124,15 @@
     <div class="chips" id="chips"></div>
   </div>
 
+  <div id="powercard" class="card" hidden></div>
+  <div id="aicard" class="card" hidden></div>
   <div id="out"></div>
 </main>
 <script>
-  // pdf.js: try the bundled copy first (offline folder), else the CDN (hosted copy)
   (function(){
-    function cdn(){ document.write('<scr'+'ipt src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/legacy/build/pdf.min.js"><\/scr'+'ipt>'); }
-    if (location.protocol === 'file:') { document.write('<scr'+'ipt src="pdf.min.js"><\/scr'+'ipt>'); }
-    else { cdn(); }
+    var s=document.createElement('script');
+    s.src=(location.protocol==='file:')?'pdf.min.js':'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/legacy/build/pdf.min.js';
+    s.async=false; document.write(s.outerHTML);
   })();
 </script>
 <script>
@@ -296,12 +331,359 @@ window.BVLib = (function(){
 
 </script>
 <script>
+/* inferred power sequence from enable pins + named signals (no AI) */
+window.POWER = (function(){
+  "use strict";
+
+  var ENABLE_RE = /(^|_)(EN|ENLDO|EN_LDO|VR_ON|PWR_EN|PWREN|ENABLE|ALWON|RUN_ON|SUS_ON|SUSC|SUSB|EC_ON)(_|#|$)/i;
+  var ALW_RE = /(VALW|_ALW|VDD_ALW|3VSUS|5VSUS|ALWP)/i;
+  var S4_RE = /(SLP_S4|SUSC)/i;
+  var S3_RE = /(SLP_S3|SUSB|RUN_ON|_RUN)/i;
+  var VCORE_RE = /(VCORE|VCC_CORE|VCCCORE|VDDCR_CPU|CPU_CORE)/i;
+  var PLT_RE = /(PLTRST|PLT_RST)/i;
+  var SIGNALS = ['PWRBTN#','SLP_S4#','SLP_S3#','SLP_S5#','SLP_SUS#','ALL_SYS_PWRGD','PLTRST#','VR_ON','EC_ON','RSMRST#','SUSC#','SUSB#','PWROK','SYS_PWROK','PCH_PWROK'];
+
+  function railScore(net){
+    if (VCORE_RE.test(net)) return 90;
+    if (PLT_RE.test(net)) return 95;
+    if (S3_RE.test(net)) return 40;
+    if (S4_RE.test(net)) return 30;
+    if (ALW_RE.test(net)) return 10;
+    if (net.charAt(0) === '+') return 50;
+    return 70;
+  }
+
+  function infer(bv, pageLines){
+    var stages = [], signals = [];
+    var seen = {};
+
+    if (bv){
+      Object.keys(bv.comp).forEach(function(ref){
+        var c = bv.comp[ref];
+        var pins = Object.keys(c.n || {});
+        if (pins.length < 8) return;                       // only ICs
+        var nets = {};
+        Object.keys(bv.nets).forEach(function(net){
+          bv.nets[net].forEach(function(nd){ if (nd[0] === ref) nets[net] = 1; });
+        });
+        var netList = Object.keys(nets);
+        var enables = netList.filter(function(n){ return ENABLE_RE.test(n); });
+        if (!enables.length) return;
+        // output rail: the biggest '+' rail on this IC that is not an enable
+        var outs = netList.filter(function(n){ return n.charAt(0) === '+' && enables.indexOf(n) < 0; })
+          .sort(function(a,b){ return (bv.nets[b]||[]).length - (bv.nets[a]||[]).length; });
+        var out = outs[0] || '';
+        var key = ref + '|' + enables[0];
+        if (seen[key]) return;
+        seen[key] = 1;
+        stages.push({ic:ref, value:(c.v||''), enable:enables[0], out:out,
+                     nodes:(bv.nets[out]||[]).length, inferred:true});
+      });
+    }
+
+    // one row per output rail (the IC with the most pads on it)
+    var byRail = {};
+    stages.forEach(function(st){
+      var k = st.out || ('?' + st.ic);
+      if (!byRail[k] || st.nodes > byRail[k].nodes) byRail[k] = st;
+    });
+    stages = Object.keys(byRail).map(function(k){ return byRail[k]; });
+
+    // order by rail kind, then by node count
+    stages.sort(function(a,b){
+      var d = railScore(a.out) - railScore(b.out);
+      if (d) return d;
+      return b.nodes - a.nodes;
+    });
+
+    // page for each IC from the schematic text
+    if (pageLines){
+      stages.forEach(function(s){
+        for (var p in pageLines){
+          if (pageLines[p].some(function(l){ return l.toUpperCase().indexOf(s.ic) >= 0; })){ s.page = p; break; }
+        }
+      });
+    }
+
+    if (pageLines){
+      SIGNALS.forEach(function(sig){
+        var pages = [];
+        for (var p in pageLines){
+          if (pageLines[p].some(function(l){ return l.toUpperCase().indexOf(sig.toUpperCase()) >= 0; })) pages.push(Number(p));
+        }
+        if (pages.length) signals.push({name:sig, pages:pages.sort(function(a,b){return a-b;}).slice(0,6)});
+      });
+    }
+    return {stages:stages, signals:signals};
+  }
+
+  return {infer:infer, SIGNALS:SIGNALS, ENABLE_RE:ENABLE_RE};
+})();
+
+</script>
+<script>
+/* measurements panel: always visible, saved in the browser, exportable */
+window.MEAS = (function(){
+  "use strict";
+  var KEY = 'schematic_measurements_v1';
+  var items = [];
+
+  function load(){
+    try { items = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch(e){ items = []; }
+    if (!Array.isArray(items)) items = [];
+    return items;
+  }
+  function save(){
+    try { localStorage.setItem(KEY, JSON.stringify(items)); } catch(e){}
+  }
+  function esc(s){ return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+  function keyOf(it){ return (it.ref || '') + '|' + (it.net || '') + '|' + (it.label || ''); }
+
+  // expected range from a rail name when it carries a voltage (+3.3V_ALW -> 3.2-3.4 V)
+  function rangeFromName(net){
+    var m = /(\d+(?:\.\d+)?)\s*V/.exec(String(net || ''));
+    if (!m) return null;
+    var v = parseFloat(m[1]);
+    if (!(v > 0)) return null;
+    var tol = v >= 10 ? 0.6 : (v >= 4 ? 0.15 : 0.1);
+    return {lo:+(v-tol).toFixed(2), hi:+(v+tol).toFixed(2), unit:'V', from:'name'};
+  }
+
+  function add(it){
+    // it: {label, net, ref, pin, lo, hi, unit, step}
+    if (!it || (!it.net && !it.ref)) return;
+    if (it.lo == null || it.hi == null){
+      var r = rangeFromName(it.net);
+      if (r){ it.lo = r.lo; it.hi = r.hi; it.unit = it.unit || r.unit; it.fromName = true; }
+    }
+    var k = keyOf(it);
+    var found = null;
+    for (var i=0;i<items.length;i++){ if (keyOf(items[i]) === k) found = items[i]; }
+    if (found){
+      found.lo = it.lo; found.hi = it.hi; found.unit = it.unit; found.pin = it.pin || found.pin;
+    } else {
+      items.push({label:it.label||it.net||it.ref, net:it.net||'', ref:it.ref||'', pin:it.pin||'',
+                  lo:(it.lo==null?null:it.lo), hi:(it.hi==null?null:it.hi), unit:it.unit||'V',
+                  value:'', step:it.step||'', ts:Date.now()});
+    }
+    save(); render();
+  }
+  function setValue(k, v){
+    for (var i=0;i<items.length;i++){
+      if (keyOf(items[i]) === k){ items[i].value = v; items[i].ts = Date.now(); }
+    }
+    save(); render();
+  }
+  function remove(k){
+    items = items.filter(function(x){ return keyOf(x) !== k; });
+    save(); render();
+  }
+  function verdict(it){
+    var v = parseFloat(String(it.value).replace(',', '.'));
+    if (isNaN(v)) return {cls:'', txt:''};
+    if (it.lo == null || it.hi == null) return {cls:'', txt:'مسجّل'};
+    return (v >= it.lo && v <= it.hi) ? {cls:'ok', txt:'داخل المدى'} : {cls:'bad', txt:'خارج المدى'};
+  }
+
+  function render(){
+    var host = document.getElementById('mpList');
+    if (!host) return;
+    host.innerHTML = '';
+    document.getElementById('mpCount').textContent = items.length;
+    if (!items.length){
+      var e = document.createElement('div');
+      e.className = 'mpEmpty';
+      e.textContent = 'لسه ما فيه قياسات. اضغط «أضف للقياسات» من تحليل نت أو من خطوة في تسلسل الباور.';
+      host.appendChild(e);
+      return;
+    }
+    items.forEach(function(it){
+      var k = keyOf(it);
+      var row = document.createElement('div');
+      row.className = 'mpRow';
+      var head = document.createElement('div');
+      head.className = 'mpHead';
+      head.innerHTML = '<span class="mpLabel">' + esc(it.label) + '</span>';
+      var del = document.createElement('button');
+      del.className = 'mpDel'; del.textContent = '×'; del.title = 'حذف';
+      del.addEventListener('click', function(){ remove(k); });
+      head.appendChild(del);
+      row.appendChild(head);
+      var meta = document.createElement('div');
+      meta.className = 'mpMeta';
+      meta.innerHTML = (it.net ? '<span class="tag">' + esc(it.net) + '</span> ' : '')
+        + (it.ref ? '<span class="tag">' + esc(it.ref) + (it.pin ? ':' + esc(it.pin) : '') + '</span> ' : '')
+        + (it.lo != null ? '<bdi>المتوقع ' + it.lo + '–' + it.hi + ' ' + esc(it.unit) + '</bdi>' : '<bdi>بدون مدى محدد</bdi>');
+      row.appendChild(meta);
+      var line = document.createElement('div');
+      line.className = 'mpInput';
+      var inp = document.createElement('input');
+      inp.type = 'text'; inp.inputMode = 'decimal'; inp.placeholder = 'قراءتك';
+      inp.value = it.value || '';
+      inp.addEventListener('change', function(){ setValue(k, inp.value); });
+      inp.addEventListener('keydown', function(e){ if (e.key === 'Enter') setValue(k, inp.value); });
+      var v = verdict(it);
+      var badge = document.createElement('span');
+      badge.className = 'mpBadge ' + v.cls;
+      badge.textContent = v.txt;
+      line.appendChild(inp); line.appendChild(badge);
+      row.appendChild(line);
+      host.appendChild(row);
+    });
+  }
+
+  function stamp(){
+    var d = new Date();
+    function p(n){ return (n<10?'0':'') + n; }
+    return d.getFullYear() + '-' + p(d.getMonth()+1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+  function asTxt(){
+    var out = ['قياسات — ' + stamp(), '============================'];
+    items.forEach(function(it){
+      var v = verdict(it);
+      out.push([it.label, it.net, it.ref + (it.pin ? ':' + it.pin : ''), it.value + ' ' + it.unit,
+                (it.lo != null ? it.lo + '-' + it.hi + ' ' + it.unit : '-'), v.txt].join(' | '));
+    });
+    return out.join('\n') + '\n';
+  }
+  function asCsv(){
+    function q(s){ return '"' + String(s == null ? '' : s).replace(/"/g, '""') + '"'; }
+    var rows = [['label','net','ref','pin','reading','unit','min','max','result','saved'].map(q).join(',')];
+    items.forEach(function(it){
+      var v = verdict(it);
+      rows.push([it.label, it.net, it.ref, it.pin, it.value, it.unit,
+                 (it.lo==null?'':it.lo), (it.hi==null?'':it.hi), v.txt,
+                 new Date(it.ts||Date.now()).toISOString()].map(q).join(','));
+    });
+    return '\uFEFF' + rows.join('\n') + '\n';
+  }
+  function download(text, name, mime){
+    var blob = new Blob([text], {type: mime || 'text/plain;charset=utf-8'});
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a); a.click();
+    setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+  }
+  function exportTxt(){ download(asTxt(), 'measurements-' + stamp().replace(/[: ]/g,'-') + '.txt'); }
+  function exportCsv(){ download(asCsv(), 'measurements-' + stamp().replace(/[: ]/g,'-') + '.csv', 'text/csv;charset=utf-8'); }
+  function clearAll(){ if (confirm('تحذف كل القياسات المسجّلة؟')){ items = []; save(); render(); } }
+
+  load();
+  document.addEventListener('DOMContentLoaded', function(){
+    render();
+    var b;
+    if ((b = document.getElementById('mpExportTxt'))) b.addEventListener('click', exportTxt);
+    if ((b = document.getElementById('mpExportCsv'))) b.addEventListener('click', exportCsv);
+    if ((b = document.getElementById('mpClear'))) b.addEventListener('click', clearAll);
+    if ((b = document.getElementById('mpToggle'))) b.addEventListener('click', function(){
+      document.getElementById('mpanel').classList.toggle('collapsed');
+    });
+  });
+
+  return {add:add, render:render, items:function(){ return items; }};
+})();
+
+</script>
+<script>
+/* Gemini API panel. The key stays in this browser (localStorage) and goes only to Google. */
+window.AI = (function(){
+  "use strict";
+  var KEY_STORE = 'schematic_gemini_key_v1';
+  var MODEL = 'gemini-2.0-flash';
+  var ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models/' + MODEL + ':generateContent';
+
+  function getKey(){ try { return localStorage.getItem(KEY_STORE) || ''; } catch(e){ return ''; } }
+  function setKey(k){ try { localStorage.setItem(KEY_STORE, k.trim()); } catch(e){} }
+  function clearKey(){ try { localStorage.removeItem(KEY_STORE); } catch(e){} }
+  function hasKey(){ return !!getKey(); }
+
+  function summarise(bv, pages){
+    var out = [];
+    if (bv){
+      out.push('BOARDVIEW (GENCAD): ' + bv.count.comps + ' components, ' + bv.count.nets + ' nets, ' + bv.count.pins + ' pins, coordinates: ' + (bv.hasCoords ? 'yes' : 'no'));
+      var rails = Object.keys(bv.nets).filter(function(n){ return n.charAt(0) === '+'; })
+        .sort(function(a,b){ return bv.nets[b].length - bv.nets[a].length; }).slice(0,40);
+      out.push('TOP RAILS (name: pad count):');
+      rails.forEach(function(n){ out.push('  ' + n + ': ' + bv.nets[n].length); });
+    }
+    if (pages && pages.length){
+      out.push('SCHEMATIC PAGES: ' + pages.length);
+    }
+    return out.join('\n');
+  }
+
+  function schematicText(pages, budget){
+    budget = budget || 220000;
+    var parts = [], used = 0;
+    for (var i=0;i<pages.length;i++){
+      var t = '--- PAGE ' + pages[i].p + ' ---\n' + pages[i].t + '\n';
+      if (used + t.length > budget) break;
+      parts.push(t); used += t.length;
+    }
+    return parts.join('\n');
+  }
+
+  function buildPrompt(kind, question, bv, pages){
+    var head = 'You are helping a laptop board-repair technician. Answer only from the material below. '
+      + 'If something is not in the material, say so instead of inventing it.\n\n';
+    var body = summarise(bv, pages) + '\n\nSCHEMATIC TEXT:\n' + schematicText(pages);
+    var ask;
+    if (kind === 'sequence'){
+      ask = 'TASK: produce the power-up sequence for this board as JSON only, no prose, no markdown fences.\n'
+        + 'Format: [{"stage":1,"rail":"...","net":"...","ref":"...","pin":"...","expected":"3.3 V","measure":"...","failures":"..."}]\n'
+        + 'Stages must follow the board: VIN and protection, charger, always-on rails, EC, SLP_S4#, SLP_S3#, VCORE, PLTRST#. '
+        + 'Use real designators and net names from the material. Use "GENERIC" in a field when the material does not give it.';
+    } else {
+      ask = 'QUESTION FROM THE TECHNICIAN: ' + question + '\n\nAnswer in Arabic, technical terms in English, and cite the page number(s) you used.';
+    }
+    return head + body + '\n\n' + ask;
+  }
+
+  async function call(text){
+    var key = getKey();
+    if (!key) throw new Error('NO_KEY');
+    var res;
+    try {
+      res = await fetch(ENDPOINT + '?key=' + encodeURIComponent(key), {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({contents:[{parts:[{text:text}]}], generationConfig:{temperature:0.2, maxOutputTokens:4096}})
+      });
+    } catch(e){ throw new Error('NETWORK'); }
+    if (!res.ok){
+      var msg = '';
+      try { var j = await res.json(); msg = (j.error && j.error.message) || ''; } catch(e){}
+      if (res.status === 400 || res.status === 403) throw new Error('BAD_KEY: ' + msg);
+      if (res.status === 429) throw new Error('QUOTA: ' + msg);
+      throw new Error('HTTP_' + res.status + ': ' + msg);
+    }
+    var data = await res.json();
+    var cand = data.candidates && data.candidates[0];
+    var parts = (cand && cand.content && cand.content.parts) || [];
+    return parts.map(function(p){ return p.text || ''; }).join('\n').trim();
+  }
+
+  function errText(e){
+    var m = String(e && e.message || e);
+    if (m.indexOf('NO_KEY') === 0) return 'ما فيه مفتاح API محفوظ. الصق المفتاح في الإعدادات فوق — باقي الأداة شغالة عادي بدونه.';
+    if (m.indexOf('BAD_KEY') === 0) return 'المفتاح مرفوض أو مش مفعّل لهذا الموديل. راجع المفتاح في Google AI Studio.';
+    if (m.indexOf('QUOTA') === 0) return 'تجاوزت حصة الاستخدام (quota) أو حدود الدقيقة على مفتاحك. استنى شوية أو استخدم مفتاح تاني.';
+    if (m.indexOf('NETWORK') === 0) return 'ما قدرتش أوصل لخدمة Gemini (شبكة أو حجب). جرّب تاني.';
+    return 'خطأ من الخدمة: ' + m;
+  }
+
+  return {hasKey:hasKey, getKey:getKey, setKey:setKey, clearKey:clearKey, call:call,
+          buildPrompt:buildPrompt, summarise:summarise, errText:errText, MODEL:MODEL};
+})();
+
+</script>
+<script>
 /* app: PDF indexing in the browser + search + boardview net analysis. */
 (function(){
   "use strict";
   var S = {pages:[], pdfName:'', lines:[], bv:null, bvName:'', pinNet:{}};
   var $ = function(id){ return document.getElementById(id); };
-  pdfjsLib.GlobalWorkerOptions.workerSrc = (location.protocol === 'file:') ? 'pdf.worker.min.js' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/legacy/build/pdf.worker.min.js';
+  pdfjsLib.GlobalWorkerOptions.workerSrc = (location.protocol==='file:') ? 'pdf.worker.min.js' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/legacy/build/pdf.worker.min.js';
 
   function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
   function rxEsc(s){ return String(s).replace(/[.*+?^${}()|[\]\\]/g,'\\$&'); }
@@ -355,6 +737,8 @@ window.BVLib = (function(){
     $('searchcard').hidden = false;
     refreshStatus();
     renderChips();
+    renderPowerCard();
+    renderAiCard();
     $('q').value = ''; $('q').focus();
   }
 
@@ -381,6 +765,7 @@ window.BVLib = (function(){
       S.pinNet = window.BVLib.pinNetIndex(S.bv);
       $('bvName').textContent = file.name;
       refreshStatus();
+      renderPowerCard();
       if ($('q').value.trim()) doSearch();
     } catch(e){
       $('bvName').textContent = file.name;
@@ -499,6 +884,13 @@ window.BVLib = (function(){
                           : '<br><span class="muted">بدون إحداثيات في هذا الملف</span>');
       }
       box.appendChild(mbox);
+      var addBtn = el('button', null, 'أضف للقياسات');
+      addBtn.style.cssText = 'margin-top:8px;padding:7px 14px;border-radius:8px;border:1px solid var(--brand);background:#fff;color:var(--brand);cursor:pointer;font-weight:600;font-size:13px';
+      addBtn.addEventListener('click', function(){
+        window.MEAS.add({label:'قياس ' + net, net:net, ref:(mp.kind==='testpoint'?mp.name:mp.ref), pin:(mp.pin||''),
+                         lo:null, hi:null, unit:'V'});
+      });
+      box.appendChild(addBtn);
     }
 
     var g = el('div','grid');
@@ -666,6 +1058,193 @@ window.BVLib = (function(){
 
   function msg(t){ var d = el('div','card empty'); d.textContent = t; return d; }
 
+
+  // ---------------- inferred power sequence ----------------
+  function renderPowerCard(){
+    var host = $('powercard');
+    if (!S.pages.length && !S.bv){ host.hidden = true; return; }
+    host.hidden = false;
+    host.innerHTML = '';
+    var pageLines = {};
+    S.pages.forEach(function(pg){
+      pageLines[pg.p] = pg.t.split('\n').filter(function(x){ return !!x; });
+    });
+    var res = window.POWER.infer(S.bv, pageLines);
+    var h = el('div');
+    h.style.cssText = 'font-weight:600;font-size:16px;margin-bottom:4px';
+    h.textContent = 'تسلسل الباور المقترح';
+    host.appendChild(h);
+    var note = el('div','aiNote');
+    note.innerHTML = 'ده <b>مستنتج</b> من أطراف التشغيل (EN / VR_ON / PWR_EN) في البوردفيو ومن أسماء الإشارات في المخطط — مش مقروء من المخطط كتسلسل. راجعه وصحّحه. الخطوات اللي مالهاش طرف تشغيل معروف بتظهر كـ «قالب عام».';
+    host.appendChild(note);
+
+    if (!res.stages.length){
+      host.appendChild(el('div','muted', S.bv ? 'ما لقيتش أطراف تشغيل (EN/VR_ON) على أي IC في البوردفيو.' : 'حمّل ملف بوردفيو (GENCAD .cad) عشان الأداة تستنتج السلسلة من أطراف التشغيل.'));
+    } else {
+      var tb = el('table');
+      tb.innerHTML = '<thead><tr><th>#</th><th>IC</th><th>طرف التشغيل</th><th>الخرج</th><th>صفحة</th><th>قياس</th></tr></thead>';
+      var tbody = el('tbody');
+      res.stages.slice(0,20).forEach(function(st, i){
+        var tr = el('tr');
+        tr.appendChild(el('td', null, String(i+1)));
+        var td = el('td'); td.appendChild(el('span','tag', st.ic)); tr.appendChild(td);
+        tr.appendChild(el('td','mono', st.enable || 'GENERIC'));
+        tr.appendChild(el('td','mono', st.out || 'GENERIC'));
+        tr.appendChild(el('td', null, st.page ? ('صفحة ' + st.page) : '—'));
+        var td6 = el('td');
+        var b = el('button', null, 'أضف');
+        b.style.cssText = 'padding:4px 10px;border-radius:7px;border:1px solid var(--brand);background:#fff;color:var(--brand);cursor:pointer;font-size:12.5px';
+        b.addEventListener('click', function(){
+          window.MEAS.add({label:'خرج ' + st.ic, net:st.out || '', ref:st.ic, pin:'', lo:null, hi:null, unit:'V', step:i+1});
+        });
+        td6.appendChild(b); tr.appendChild(td6);
+        tbody.appendChild(tr);
+      });
+      tb.appendChild(tbody); host.appendChild(tb);
+      if (res.stages.length > 20) host.appendChild(el('div','muted','عرضت أول 20 خطوة من ' + res.stages.length + '.'));
+    }
+
+    if (res.signals.length){
+      var sh = el('div');
+      sh.style.cssText = 'margin-top:12px;font-weight:600;font-size:14px';
+      sh.textContent = 'الإشارات المسماة اللي ظهرت في المخطط';
+      host.appendChild(sh);
+      var ul = el('div');
+      ul.style.cssText = 'margin-top:6px;display:flex;gap:6px;flex-wrap:wrap';
+      res.signals.forEach(function(sg){
+        var t = el('span','tag click', sg.name + ' · ص ' + sg.pages.join(','));
+        t.addEventListener('click', function(){ $('q').value = sg.name; doSearch(); });
+        ul.appendChild(t);
+      });
+      host.appendChild(ul);
+    }
+  }
+
+  // ---------------- AI panel ----------------
+  function renderAiCard(){
+    var host = $('aicard');
+    host.hidden = false;
+    host.innerHTML = '';
+    var h = el('div');
+    h.style.cssText = 'font-weight:600;font-size:16px;margin-bottom:4px';
+    h.textContent = 'مساعد Gemini (اختياري)';
+    host.appendChild(h);
+    host.appendChild(el('div','muted','المفتاح بيتخزن في المتصفح ده بس وبيتبعت لـ Google بس. ما فيه مفتاح مضمّن في الأداة، وكل حاجة تانية شغالة من غيره.'));
+
+    var row = el('div');
+    row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center';
+    var inp = el('input');
+    inp.type = 'password'; inp.placeholder = 'Gemini API key';
+    inp.value = window.AI.hasKey() ? '••••••••••••••••' : '';
+    inp.style.cssText = 'flex:1 1 260px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;direction:ltr;font-family:Consolas,monospace';
+    var save = el('button', null, 'حفظ المفتاح');
+    var del = el('button', null, 'حذف المفتاح');
+    [save, del].forEach(function(b){ b.style.cssText = 'padding:8px 14px;border-radius:8px;border:1px solid var(--brand);background:#fff;color:var(--brand);cursor:pointer;font-size:13px;font-weight:600'; });
+    save.addEventListener('click', function(){
+      var v = inp.value.trim();
+      if (!v || v.indexOf('•') === 0){ setAiOut('اكتب المفتاح الأول.'); return; }
+      window.AI.setKey(v);
+      inp.value = '••••••••••••••••';
+      setAiOut('تم حفظ المفتاح في المتصفح.');
+    });
+    del.addEventListener('click', function(){ window.AI.clearKey(); inp.value=''; setAiOut('تم حذف المفتاح من المتصفح.'); });
+    row.appendChild(inp); row.appendChild(save); row.appendChild(del);
+    host.appendChild(row);
+
+    var actions = el('div');
+    actions.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:10px';
+    var gen = el('button', null, 'اقترح تسلسل الباور بالموديل');
+    gen.style.cssText = 'padding:9px 16px;border-radius:8px;border:0;background:var(--brand);color:#fff;cursor:pointer;font-weight:600;font-size:13.5px';
+    gen.addEventListener('click', function(){ runAi('sequence', ''); });
+    actions.appendChild(gen);
+    host.appendChild(actions);
+
+    var qrow = el('div');
+    qrow.style.cssText = 'display:flex;gap:8px;margin-top:8px;flex-wrap:wrap';
+    var q = el('input');
+    q.type = 'text'; q.placeholder = 'اسأل عن البورد المحمّل… مثال: فين +3VALW وبيتولد من إيه؟';
+    q.style.cssText = 'flex:1 1 300px;padding:9px 11px;border:1px solid var(--line);border-radius:8px';
+    var ask = el('button', null, 'اسأل');
+    ask.style.cssText = 'padding:9px 18px;border-radius:8px;border:1px solid var(--brand);background:#fff;color:var(--brand);cursor:pointer;font-weight:600';
+    ask.addEventListener('click', function(){ if (q.value.trim()) runAi('question', q.value.trim()); });
+    q.addEventListener('keydown', function(e){ if (e.key === 'Enter' && q.value.trim()) runAi('question', q.value.trim()); });
+    qrow.appendChild(q); qrow.appendChild(ask);
+    host.appendChild(qrow);
+
+    var out = el('div','aiOut');
+    out.id = 'aiOut';
+    out.textContent = 'ما فيه ردّ من الموديل لحد الآن.';
+    host.appendChild(out);
+  }
+
+  function setAiOut(t){ var o = $('aiOut'); if (o) o.textContent = t; }
+
+  async function runAi(kind, question){
+    if (!S.pages.length){ setAiOut('حمّل ملف مخطط الأول.'); return; }
+    setAiOut('جاري سؤال الموديل…');
+    var prompt = window.AI.buildPrompt(kind, question, S.bv, S.pages);
+    try {
+      var text = await window.AI.call(prompt);
+      if (kind === 'sequence'){
+        var rows = null;
+        try {
+          var m = text.match(/\[[\s\S]*\]/);
+          if (m) rows = JSON.parse(m[0]);
+        } catch(e){ rows = null; }
+        if (rows && rows.length) renderAiSequence(rows, text);
+        else setAiOut('ردّ الموديل (مش JSON مفهوم):\n\n' + text);
+      } else {
+        setAiOut('ردّ الموديل (مصدره الموديل، مش الملف):\n\n' + text);
+      }
+    } catch(e){
+      setAiOut(window.AI.errText(e));
+    }
+  }
+
+  function renderAiSequence(rows, raw){
+    var host = $('aicard');
+    var old = $('aiCompare');
+    if (old) old.remove();
+    var box = el('div');
+    box.id = 'aiCompare';
+    box.style.marginTop = '12px';
+    var h = el('div');
+    h.style.cssText = 'font-weight:600;font-size:14px;margin-bottom:4px';
+    h.textContent = 'مقارنة: تسلسل الموديل (يمين) مع التسلسل المستنتج من البوردفيو (شمال)';
+    box.appendChild(h);
+    box.appendChild(el('div','aiNote','العمود اليمين من الموديل: مش مقروء من ملفك، وما بيستبدلش التسلسل المستنتج. الصفوف الملوّنة هي اللي فيهم اختلاف.'));
+
+    var pageLines = {};
+    S.pages.forEach(function(pg){ pageLines[pg.p] = pg.t.split('\n').filter(function(x){ return !!x; }); });
+    var inferred = window.POWER.infer(S.bv, pageLines).stages || [];
+    var max = Math.max(rows.length, inferred.length);
+    var tb = el('table');
+    tb.className = 'cmp';
+    tb.innerHTML = '<thead><tr><th>#</th><th>الموديل: الخرج</th><th>الموديل: القياس</th><th>المتوقع</th><th>المستنتج: IC</th><th>طرف التشغيل</th></tr></thead>';
+    var tbody = el('tbody');
+    for (var i=0;i<max;i++){
+      var a = rows[i] || {}, b = inferred[i] || {};
+      var tr = el('tr');
+      tr.appendChild(el('td', null, String(i+1)));
+      var c1 = el('td','mono', a.net || a.rail || '—'); tr.appendChild(c1);
+      var c2 = el('td','mono', (a.ref || '—') + (a.pin ? ':' + a.pin : '')); tr.appendChild(c2);
+      tr.appendChild(el('td','mono', a.expected || '—'));
+      var c4 = el('td','mono', b.ic || '—'); tr.appendChild(c4);
+      var c5 = el('td','mono', b.enable || 'GENERIC'); tr.appendChild(c5);
+      var differ = (a.net || a.rail || '').toUpperCase() !== (b.out || '').toUpperCase();
+      if (differ) tr.classList.add('miss');
+      tbody.appendChild(tr);
+    }
+    tb.appendChild(tbody);
+    box.appendChild(tb);
+    var pre = el('details');
+    pre.appendChild(el('summary', null, 'الردّ الكامل من الموديل'));
+    var p = el('div','aiOut', raw);
+    pre.appendChild(p);
+    box.appendChild(pre);
+    host.appendChild(box);
+  }
+
   // ---------------- wiring ----------------
   function hookDrop(zoneId, inputId, handler){
     var zone = $(zoneId), input = $(inputId);
@@ -680,6 +1259,7 @@ window.BVLib = (function(){
       if (f) handler(f).catch(showErr);
     });
   }
+  renderAiCard();
   hookDrop('dropPdf','filePdf', loadPdf);
   hookDrop('dropBv','fileBv', loadBv);
   $('go').addEventListener('click', doSearch);
