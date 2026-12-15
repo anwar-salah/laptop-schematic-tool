@@ -2,6 +2,22 @@
 window.BVLib = (function(){
   "use strict";
 
+  /* rail voltage from a net name: +3VALW -> 3.3, +1V8 -> 1.8, signal names -> null */
+  function railVolts(net){
+    var u = String(net || '').toUpperCase();
+    if (/(^|_)(EN|PG|PGOOD|PWRGD|SENSE|FB|PHASE|BOOT|SW)(_|#|$)/.test(u)) return null;
+    var m = /(\d+)V(\d+)/.exec(u);                       // 1V8, 3V3, 1V05
+    if (m) return parseFloat(m[1] + '.' + m[2]);
+    m = /(\d+(?:\.\d+)?)\s*V/.exec(u);
+    if (m){
+      var v = parseFloat(m[1]);
+      if (v === 3) return 3.3;                            // 3VALW / 3V_ALW are 3.3 V rails
+      if (v === 5) return 5.0;
+      return v;
+    }
+    return null;
+  }
+
   function section(lines, name){
     var out = [], on = false;
     for (var i=0;i<lines.length;i++){
@@ -20,6 +36,23 @@ window.BVLib = (function(){
     }
     var lines = text.split('\n');
 
+    /* units: never guess. UNITS <UNIT> <N> */
+    function unitToMil(){
+      var u = section(lines,'HEADER').filter(function(x){ return /^UNITS\s/i.test(x); })[0];
+      if (!u) return null;
+      var p = u.toUpperCase().split(/\s+/), n = parseFloat(p[2]);
+      var fixed = {INCH:1000, THOU:1, MM:39.3701, MM100:0.393701};
+      if (fixed[p[1]]) return fixed[p[1]];
+      if (!(n > 0)) return null;
+      if (p[1] === 'USER') return 1000 / n;
+      if (p[1] === 'USERMM') return 39.3701 / n;
+      if (p[1] === 'USERCM') return 393.701 / n;
+      return null;
+    }
+    var K = unitToMil();
+    if (!K) throw new Error('وحدة الإحداثيات (UNITS) مش معروفة في الهيدر — مش هخمّن، والإحداثيات مش موثوقة.');
+    function cv(x){ return (parseFloat(x) || 0) * K; }
+
     var shapes = {}, cur = null;
     section(lines,'SHAPES').forEach(function(s){
       if (s.indexOf('SHAPE ') === 0){
@@ -28,7 +61,7 @@ window.BVLib = (function(){
       } else if (s.indexOf('PIN ') === 0 && cur){
         var p = s.split(/\s+/);
         var x = parseFloat(p[3]), y = parseFloat(p[4]);
-        if (!isNaN(x) && !isNaN(y)) shapes[cur].push({n:p[1], x:x, y:y});
+        if (!isNaN(x) && !isNaN(y)) shapes[cur].push({n:p[1], x:cv(p[3]), y:cv(p[4])});
       }
     });
 
@@ -36,15 +69,15 @@ window.BVLib = (function(){
     section(lines,'COMPONENTS').forEach(function(s){
       if (s.indexOf('COMPONENT ') === 0){
         cur = s.split(/\s+/).slice(1).join(' ').replace(/^"|"$/g,'');
-        comps[cur] = {x:0,y:0,l:'T',r:0,shape:'',v:'',p:''};
+        comps[cur] = {x:0,y:0,l:'T',r:0,shape:'',v:'',p:'',m:''};
         return;
       }
       if (!cur) return;
       var p = s.split(/\s+/);
-      if (s.indexOf('PLACE') === 0 && p.length >= 3){ comps[cur].x = parseFloat(p[1])||0; comps[cur].y = parseFloat(p[2])||0; }
+      if (s.indexOf('PLACE') === 0 && p.length >= 3){ comps[cur].x = cv(p[1]); comps[cur].y = cv(p[2]); }
       else if (s.indexOf('LAYER') === 0 && p.length >= 2){ comps[cur].l = p[1].charAt(0); }
       else if (s.indexOf('ROTATION') === 0 && p.length >= 2){ comps[cur].r = parseFloat(p[1])||0; }
-      else if (s.indexOf('SHAPE') === 0 && p.length >= 2){ comps[cur].shape = p[1]; }
+      else if (s.indexOf('SHAPE') === 0 && p.length >= 2){ comps[cur].shape = p[1].replace(/"/g,''); comps[cur].m = p.slice(2).join(' ').toUpperCase(); }
       else if (s.indexOf('COMP_PACKAGE') >= 0){ comps[cur].p = (s.split('"')[s.split('"').length-2]||'').slice(0,40); }
       else if (s.indexOf('"VALUE"') >= 0){ comps[cur].v = (s.split('"')[s.split('"').length-2]||'').slice(0,60); }
     });
@@ -66,7 +99,7 @@ window.BVLib = (function(){
       var p = s.split(/\s+/);
       if (p.length >= 5){
         var x = parseFloat(p[2]), y = parseFloat(p[3]);
-        if (!isNaN(x) && !isNaN(y)) tp.push({n:p[4], x:x, y:y, l:(p[p.length-1]||'TOP').charAt(0)});
+        if (!isNaN(x) && !isNaN(y)) tp.push({n:p[4], x:cv(p[2]), y:cv(p[3]), l:(p[p.length-1]||'TOP').charAt(0)});
       }
     });
 
@@ -75,8 +108,10 @@ window.BVLib = (function(){
       var c = comps[ref], pins = {}, sh = shapes[c.shape] || [];
       var a = c.r * Math.PI/180, cos = Math.cos(a), sin = Math.sin(a);
       sh.forEach(function(pn){
-        var x = c.x + pn.x*cos - pn.y*sin;
-        var y = c.y + pn.x*sin + pn.y*cos;
+        var lx = /MIRRORY/.test(c.m || '') ? -pn.x : pn.x;
+        var ly = /MIRRORX/.test(c.m || '') ? -pn.y : pn.y;
+        var x = c.x + lx*cos - ly*sin;
+        var y = c.y + lx*sin + ly*cos;
         pins[pn.n] = [Math.round(x*10)/10, Math.round(y*10)/10];
         npins++;
         if (x < minx) minx = x; if (x > maxx) maxx = x;
@@ -132,12 +167,19 @@ window.BVLib = (function(){
     if (ch === 'J') return 'conn';
     return 'other';
   }
+  function isZeroOhm(ref, v){
+    if (family(ref) === 'cap') return false;
+    return /^0(?:\.0+)?\s*(?:R0*|Ω|OHMS?)?(?=$|[_\s\/,\u060C])/i.test(String(v || ''));
+  }
   function classify(ref, value){
-    var v = value || '';
-    if (/%/.test(v)) return 'res';
-    if (/(^|[^A-Z])(\d+(\.\d+)?)(U|UF|NF|PF|P)F?(_|\b)/i.test(v) || /(^|[^0-9])\d+V\d/i.test(v) || /UF|NF|PF|uF|nF|pF/.test(v)) return 'cap';
-    if (/UH|NH|_H_|\d+H_/.test(v)) return 'ind';
-    return family(ref);
+    var v = String(value || '');
+    var f = family(ref);
+    if (f === 'cap' || f === 'ind' || f === 'fuse') return f;
+    if (/[UNP]F/i.test(v)) return 'cap';            // 0.1U, 22UF_20%
+    if (/[UN]H/i.test(v)) return 'ind';
+    if (/%/.test(v)) return 'res';                  // 22UF_20% already caught above
+    if (f !== 'other') return f;
+    return 'other';
   }
   function isGnd(n){ return /(^|_)(GND|AGND|DGND|VSS|GNDP|GNDS)($|_)/i.test(n); }
 
@@ -158,7 +200,7 @@ window.BVLib = (function(){
       if (!other) return;
       var onet = pinNet[ref+'|'+other];
       if (!onet || onet === net) return;
-      var zero = /^0(_|R|\b)/i.test(c.v);
+      var zero = isZeroOhm(ref, c.v);
       var kind = classify(ref, c.v);
       if (isGnd(onet)){
         if (kind === 'cap') caps.push({ref:ref, v:c.v});
@@ -169,9 +211,30 @@ window.BVLib = (function(){
     });
     return {
       nodes:nodes, series:series, caps:caps, direct:direct, loads:loads, passives:passives,
-      branches: series.filter(function(s){ return s.kind === 'ind' || s.zero; }),
-      rest: series.filter(function(s){ return s.kind !== 'ind' && !s.zero; })
+      branches: series.filter(function(s){ return s.kind === 'ind' || s.kind === 'fuse' || s.zero; }),
+      rest: series.filter(function(s){ return s.kind !== 'ind' && s.kind !== 'fuse' && !s.zero; })
     };
+  }
+
+  /* rail that actually leaves the IC: pin -> phase net -> inductor -> output rail */
+  function regulatorOutputs(bv, pinNet, ref){
+    var out = [];
+    var c = bv.comp[ref];
+    if (!c) return out;
+    Object.keys(c.n || {}).forEach(function(pin){
+      var ph = pinNet[ref + '|' + pin];
+      if (!ph || isGnd(ph)) return;
+      (bv.nets[ph] || []).forEach(function(nd){
+        var c2 = bv.comp[nd[0]];
+        if (!c2 || family(nd[0]) !== 'ind') return;
+        var pins = Object.keys(c2.n || {});
+        if (pins.length !== 2) return;
+        var other = (pins[0] === nd[1]) ? pins[1] : pins[0];
+        var to = pinNet[nd[0] + '|' + other];
+        if (to && to !== ph && !isGnd(to) && out.indexOf(to) < 0) out.push(to);
+      });
+    });
+    return out;
   }
 
   function measurePoint(bv, net){
@@ -199,7 +262,8 @@ window.BVLib = (function(){
   }
 
   return {parseGenCAD:parseGenCAD, identify:identify, pinNetIndex:pinNetIndex,
-          analyse:analyse, measurePoint:measurePoint, classify:classify, family:family, isGnd:isGnd, formats:formats};
+          analyse:analyse, measurePoint:measurePoint, classify:classify, family:family, isGnd:isGnd, formats:formats,
+          railVolts:railVolts, isZeroOhm:isZeroOhm, regulatorOutputs:regulatorOutputs};
 })();
 
 /* inferred power sequence from enable pins + named signals (no AI) */
@@ -208,7 +272,7 @@ window.POWER = (function(){
 
   var ENABLE_RE = /(^|_)(EN|ENLDO|EN_LDO|VR_ON|PWR_EN|PWREN|ENABLE|ALWON|RUN_ON|SUS_ON|SUSC|SUSB|EC_ON)(_|#|$)/i;
   var ALW_RE = /(VALW|_ALW|VDD_ALW|3VSUS|5VSUS|ALWP)/i;
-  var S4_RE = /(SLP_S4|SUSC)/i;
+  var S4_RE = /(SLP_S4|SUSC(?!LK))/i;
   var S3_RE = /(SLP_S3|SUSB|RUN_ON|_RUN)/i;
   var VCORE_RE = /(VCORE|VCC_CORE|VCCCORE|VDDCR_CPU|CPU_CORE)/i;
   var PLT_RE = /(PLTRST|PLT_RST)/i;
@@ -245,6 +309,7 @@ window.POWER = (function(){
     var seen = {};
 
     if (bv){
+      var pinNet = window.BVLib.pinNetIndex(bv);
       Object.keys(bv.comp).forEach(function(ref){
         var c = bv.comp[ref];
         var pins = Object.keys(c.n || {});
@@ -256,16 +321,20 @@ window.POWER = (function(){
         var netList = Object.keys(nets);
         var enables = netList.filter(function(n){ return ENABLE_RE.test(n); });
         if (!enables.length) return;
-        // output rail: the biggest '+' rail on this IC that is not an enable
-        var outs = netList.filter(function(n){ return n.charAt(0) === '+' && enables.indexOf(n) < 0; })
-          .sort(function(a,b){ return (bv.nets[b]||[]).length - (bv.nets[a]||[]).length; });
-        var out = outs[0] || '';
+        // output rail: follow the inductor from the IC, not the biggest rail on it
+        var outs = window.BVLib.regulatorOutputs(bv, pinNet, ref);
+        if (!outs.length){
+          outs = netList.filter(function(n){ return n.charAt(0) === '+' && enables.indexOf(n) < 0; })
+            .sort(function(a,b){ return (bv.nets[b]||[]).length - (bv.nets[a]||[]).length; }).slice(0, 1);
+        }
         var key = ref + '|' + enables[0];
         if (seen[key]) return;
         seen[key] = 1;
-        stages.push({ic:ref, value:(c.v||''), enable:enables[0], out:out,
-                     nodes:(bv.nets[out]||[]).length, inferred:true,
-                     score:isRegulator(ref, c) - (pins.length > 200 ? 6 : 0)});
+        outs.forEach(function(out){
+          stages.push({ic:ref, value:(c.v||''), enable:enables.join(' / '), out:out,
+                       nodes:(bv.nets[out]||[]).length, inferred:true,
+                       score:isRegulator(ref, c) - (pins.length > 200 ? 6 : 0)});
+        });
       });
     }
 
@@ -313,18 +382,40 @@ window.POWER = (function(){
 /* measurements panel: always visible, saved in the browser, exportable */
 window.MEAS = (function(){
   "use strict";
-  var KEY = 'schematic_measurements_v1';
+  var KEY = 'schematic_measurements_v1';   // legacy key, kept for the one-time migration
   var items = [];
-  var POINT_STORE = 'schematic_points_v1';
-  var ORDER_STORE = 'schematic_rank_order_v1';
+  var JOB = (function(){
+    try {
+      var j = localStorage.getItem('schematic_job_v1') || '';
+      return j;
+    } catch(e){ return ''; }
+  })();
+  function jobId(){
+    if (JOB) return JOB;
+    var j = (prompt('رقم الإيصال أو سيريال الجهاز (كل قياساتك هتتحفظ تحت الرقم ده):') || '').trim();
+    JOB = j || 'default';
+    try { localStorage.setItem('schematic_job_v1', JOB); } catch(e){}
+    return JOB;
+  }
+  function newJob(){
+    var j = (prompt('رقم الإيصال أو سيريال الجهاز الجديد:') || '').trim();
+    if (!j) return;
+    JOB = j;
+    try { localStorage.setItem('schematic_job_v1', JOB); } catch(e){}
+    location.reload();
+  }
+  function jobName(){ return JOB || 'default'; }
+  function POINT_KEY(){ return 'schematic_points_v1::' + jobName(); }
+  function ORDER_KEY(){ return 'schematic_rank_order_v1::' + jobName(); }
+  function ITEMS_KEY(){ return 'schematic_measurements_v1::' + jobName(); }
   var orders = {};
   var points = {};
-  function loadPoints(){ try { points = JSON.parse(localStorage.getItem(POINT_STORE) || '{}'); } catch(e){ points = {}; }
-    try { orders = JSON.parse(localStorage.getItem(ORDER_STORE) || '{}'); } catch(e){ orders = {}; } }
-  function savePoints(){ try { localStorage.setItem(POINT_STORE, JSON.stringify(points)); } catch(e){} }
+  function loadPoints(){ try { points = JSON.parse(localStorage.getItem(POINT_KEY()) || '{}'); } catch(e){ points = {}; }
+    try { orders = JSON.parse(localStorage.getItem(ORDER_KEY()) || '{}'); } catch(e){ orders = {}; } }
+  function savePoints(){ try { localStorage.setItem(POINT_KEY(), JSON.stringify(points)); } catch(e){} }
   function setPoint(k, o){ points[k] = o; savePoints(); }
   function getPoint(k){ return points[k] || null; }
-  function setOrder(net, arr){ orders[net] = arr; try { localStorage.setItem(ORDER_STORE, JSON.stringify(orders)); } catch(e){} }
+  function setOrder(net, arr){ orders[net] = arr; try { localStorage.setItem(ORDER_KEY(), JSON.stringify(orders)); } catch(e){} }
   function getOrder(net){ return orders[net] || null; }
 
   function load(){
@@ -521,7 +612,7 @@ window.MEAS = (function(){
   });
 
   return {add:add, render:render, items:function(){ return items; },
-          setPoint:setPoint, getPoint:getPoint, keyOf:keyOf, setValue:setValue, verdictFor:verdictFor, unitFor:unitFor, allPoints:function(){ return points; },
+          setPoint:setPoint, getPoint:getPoint, keyOf:keyOf, setValue:setValue, newJob:newJob, jobName:jobName, verdictFor:verdictFor, unitFor:unitFor, allPoints:function(){ return points; },
           setOrder:setOrder, getOrder:getOrder};
 })();
 
