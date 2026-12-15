@@ -154,8 +154,8 @@
 </main>
 <script>
 (function(){var s=document.createElement('script');
-s.src=(location.protocol==='file:')?'pdf.min.js':'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/legacy/build/pdf.min.js';
-s.onload=function(){try{pdfjsLib.GlobalWorkerOptions.workerSrc=(location.protocol==='file:')?'pdf.worker.min.js':'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/legacy/build/pdf.worker.min.js';}catch(e){}};
+s.src=(location.protocol==='file:')?'vendor/pdf.min.js':'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/legacy/build/pdf.min.js';
+s.onload=function(){try{pdfjsLib.GlobalWorkerOptions.workerSrc=(location.protocol==='file:')?'vendor/pdf.worker.min.js':'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/legacy/build/pdf.worker.min.js';}catch(e){}};
 s.onerror=function(){var st=document.getElementById('status');if(st)st.innerHTML='<b style="color:#b3261e">تعذّر تحميل محرك PDF من الإنترنت.</b> افتح الصفحة وأنت متصل، أو نزّل النسخة الأوفلاين.';};
 document.head.appendChild(s);})();
 </script>
