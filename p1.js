@@ -884,7 +884,7 @@ window.MEAS = (function(){
   var points = {};
   function loadPoints(){ try { points = JSON.parse(localStorage.getItem(POINT_KEY()) || '{}'); } catch(e){ points = {}; }
     try { orders = JSON.parse(localStorage.getItem(ORDER_KEY()) || '{}'); } catch(e){ orders = {}; } }
-  function savePoints(){ try { localStorage.setItem(POINT_KEY(), JSON.stringify(points)); } catch(e){} }
+  function savePoints(){ try { localStorage.setItem(POINT_KEY(), JSON.stringify(points)); } catch(e){ warnStorage(); } }
   function setPoint(k, o){ points[k] = o; savePoints(); }
   function getPoint(k){ return points[k] || null; }
   function setOrder(net, arr){ orders[net] = arr; try { localStorage.setItem(ORDER_KEY(), JSON.stringify(orders)); } catch(e){} }
@@ -904,8 +904,12 @@ window.MEAS = (function(){
     if (!Array.isArray(items)) items = [];
     return items;
   }
+  function warnStorage(){
+    try { if (window.__storageWarn) window.__storageWarn(); } catch(e){}
+  }
   function save(){
-    try { localStorage.setItem(ITEMS_KEY(), JSON.stringify(items)); } catch(e){}
+    try { localStorage.setItem(ITEMS_KEY(), JSON.stringify(items)); }
+    catch(e){ warnStorage(); }
   }
   function esc(s){ return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
   function keyOf(it){ return (it.ref || '') + '|' + (it.net || '') + '|' + (it.label || ''); }
@@ -998,7 +1002,7 @@ window.MEAS = (function(){
     if (!items.length){
       var e = document.createElement('div');
       e.className = 'mpEmpty';
-      e.textContent = 'لسه ما فيه قياسات. حمّل المخطط PDF الأول، وبعده البوردفيو لو موجود، أو ابدأ سجّل قراءة على طول من كارت «الخطوة التالية».';
+      e.textContent = 'لسه ما فيه قياسات. حمّل المخطط PDF الأول، وبعده البوردفيو لو موجود — وبعدها كارت «الخطوة التالية» بيظهر وتسجّل منه القراءة.';
       host.appendChild(e);
       return;
     }
