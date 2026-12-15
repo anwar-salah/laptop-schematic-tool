@@ -1980,13 +1980,43 @@ window.AI = (function(){
     return el('span','tag', map[src] || 'مصدر غير معروف');
   }
 
+  function searchLinks(part, model, ref){
+    var box = el('div');
+    box.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin-top:6px';
+    function link(label, url){
+      var a = el('a', null, label);
+      a.href = url; a.target = '_blank'; a.rel = 'noreferrer';
+      a.style.cssText = 'display:inline-block;padding:5px 10px;border-radius:7px;border:1px solid var(--brand);'
+        + 'background:#141a21;color:var(--brand2);font-size:12px;font-weight:600;text-decoration:none';
+      box.appendChild(a);
+    }
+    var q = encodeURIComponent;
+    var isValueOnly = part && /^[\d._%\-\s]+$/.test(part);
+    if (part && isValueOnly){
+      link('قيمة ' + part + ' (بحث)', 'https://www.google.com/search?q=' + q(part + ' SMD resistor capacitor datasheet'));
+    } else if (part){
+      link('داتاشيت ' + part, 'https://www.google.com/search?q=' + q(part + ' datasheet pdf'));
+      link('Octopart', 'https://octopart.com/search?q=' + q(part));
+    }
+    if (model){
+      link('بحث: ' + (ref ? (ref + ' في ') : '') + model, 'https://www.google.com/search?q=' + q((ref ? ref + ' ' : '') + model + ' schematic pdf'));
+    }
+    if (!part && !model) link('بحث جوجل', 'https://www.google.com/search?q=' + q('laptop schematic pdf'));
+    return box;
+  }
+
   async function datasheetLookup(ctx, paint, host){
     var part = ctx.part || '';
     var out = el('div','muted','بدور على داتاشيت ' + (part || '(مفيش رقم مكوّن)') + '…');
     out.style.cssText = 'font-size:12px;margin-top:4px';
     host.appendChild(out);
     if (!part){ out.textContent = 'مفيش رقم مكوّن في البوردفيو عشان أدور بيه (خانة القيمة فاضية).'; return; }
-    if (!window.AI.hasKey()){ out.textContent = 'الدوران على الداتاشيت محتاج اتصال موديل بمفتاح من الإعدادات.'; return; }
+    if (!window.AI.hasKey()){
+      out.textContent = 'مفيش اتصال موديل — النسخة اللي بتقرأ القيمة لوحدها محتاجة مفتاح من الإعدادات. دوس على اللينك اللي تحت واقرأ الداتاشيت بنفسك:';
+      out.style.color = '';
+      host.appendChild(searchLinks(part, S.pdfName || S.bvName || '', ctx.ref));
+      return;
+    }
     try {
       var txt = await window.AI.callGrounded(window.AI.buildDatasheetPrompt(part, ctx.net, ctx.pin));
       var j = null;
@@ -2207,7 +2237,21 @@ window.AI = (function(){
   }
 
   async function faultAi(r, kind, host){
-    if (!window.AI.hasKey()){ setAiOut('ما فيه مفتاح API محفوظ — الرتّب والشرح بالموديل محتاجين مفتاح من الإعدادات فوق.'); return; }
+    if (!window.AI.hasKey()){
+      var box0 = el('div');
+      box0.style.cssText = 'font-size:12.5px;margin-top:6px;border:1px solid var(--line);border-radius:8px;padding:8px;background:#11161c';
+      var items0 = (S.bv && r.net) ? window.FAULT.rank(S.bv, S.pinNet, r.net).slice(0, 8) : [];
+      box0.appendChild(el('div', null, 'بدون مفتاح: ده الترتيب المحلي من الملف (' + (r.net || 'بدون نت') + ') — الأرجح الأول:'));
+      items0.forEach(function(it, i){
+        box0.appendChild(el('div','muted', (i+1) + ') ' + it.ref + (it.pin ? ':' + it.pin : '') + ' — ' + it.ar + (it.coords ? (' — ' + it.coords) : '')));
+      });
+      box0.appendChild(el('div','muted','لو عايز الموديل يشرح ويقرأ الداتاشيت، ضيف مفتاح في الإعدادات فوق.'));
+      var comp0 = (S.bv && S.bv.comp[items0[0] ? items0[0].ref : '']) || {};
+      box0.appendChild(searchLinks(comp0.v || '', S.pdfName || S.bvName || '', items0[0] ? items0[0].ref : ''));
+      host.appendChild(box0);
+      setAiOut('بدون مفتاح: الترتيب المحلي ظاهر تحت النت، واللينكات جاهزة للداتاشيت.');
+      return;
+    }
     var items = (S.bv && r.net) ? window.FAULT.rank(S.bv, S.pinNet, r.net) : [];
     var sus = items.map(function(it, i){
       return (i+1) + ') ' + it.ar + ' — ' + it.ref + (it.pin ? ':' + it.pin : '') + (it.value ? ' (' + it.value + ')' : '')
@@ -2856,4 +2900,4 @@ window.AI = (function(){
 })();
 
 </script></body>
-        </html>
+          </html>
