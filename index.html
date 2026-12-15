@@ -105,7 +105,11 @@
   .mpEmpty{color:var(--muted);font-size:12.5px;padding:6px}
   .mpFoot{border-top:1px solid var(--line);padding:8px;display:flex;gap:6px;flex-wrap:wrap;background:#0f151b}
   .mpFoot button{flex:1;padding:6px 8px;border-radius:7px;border:1px solid var(--brand);background:var(--panel2);color:var(--brand2);cursor:pointer;font-size:12.5px;font-weight:600}
-  @media (max-width:900px){ body{padding-left:0} #mpanel{width:100%;height:auto;bottom:auto;top:auto;position:static;border-right:0;border-bottom:1px solid var(--line)} }
+  @media (max-width:900px){ body{padding-left:0} #mpanel{width:100%;height:auto;bottom:auto;top:auto;position:static;border-right:0;border-bottom:1px solid var(--line)}
+    #mpanel.collapsed{width:100%}
+    #mpanel.collapsed .mpTitle{display:inline}
+    #mpanel.collapsed .mpTop{padding:7px 10px}
+    #mpanel.collapsed .mpBody,#mpanel.collapsed .mpFoot{display:none} }
   .aiOut{white-space:pre-wrap;background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:11px;margin-top:8px;font-size:13.5px;max-height:420px;overflow:auto;color:#dbe6f2}
   .aiNote{background:#1e1809;border:1px solid #6b5320;border-radius:9px;padding:9px 11px;font-size:12.5px;margin-top:8px;color:#e8d9b5}
   .cmp td.miss{background:#22100f}
@@ -135,7 +139,7 @@
       </div>
       <div class="drop" id="dropBv">
         <b>2. ملف البوردفيو — اللي بيحط المخطط على البورد</b>
-        <span class="muted">GENCAD بصيغة .cad — هو اللي بيرسم البورد ويحط كل رجل في مكانها. من غيره البحث في المخطط شغال، بس مفيش رسم ولا نقاط قياس.</span>
+        <span class="muted">بوردفيو بأي صيغة بنقراها: GENCAD .cad · BRDOUT .GR/.brd · BVR · BDV · CST. هو اللي بيرسم البورد ويحط كل رجل في مكانها. لو الصيغة مش مقروءة هنقولك عليها، والبحث في المخطط بيفضل شغال.</span>
         <div class="ok" id="bvName"></div>
         <input id="fileBv" type="file" accept=".cad,.txt,.brd,.bv,.pcb,.tvw,.gr" hidden>
       </div>
