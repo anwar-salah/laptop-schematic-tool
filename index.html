@@ -594,6 +594,120 @@ window.MEAS = (function(){
 
 </script>
 <script>
+/* Ranked suspect checklist for one rail, from the boardview topology. */
+window.FAULT = (function(){
+  "use strict";
+
+  function isGnd(n){ return /^(GND|AGND|PGND|DGND|VSS)/i.test(String(n||'')); }
+  function tok(net){
+    return String(net||'').toUpperCase().replace(/^[+]/, '').replace(/[^A-Z0-9]/g, '');
+  }
+
+  function coords(bv, ref){
+    var c = bv.comp[ref];
+    if (!c) return '';
+    if (c.x == null) return '';
+    return 'X ' + (c.x*0.0254).toFixed(1) + ' · Y ' + (c.y*0.0254).toFixed(1) + ' mm · ' + (c.l === 'T' ? 'TOP' : 'BOTTOM');
+  }
+
+  function findEnable(bv, net){
+    var t = tok(net);
+    if (!t) return null;
+    var out = [];
+    Object.keys(bv.nets || {}).forEach(function(n){
+      if (n === net) return;
+      var u = n.toUpperCase();
+      if (!/(^|[^A-Z])(EN|ENABLE|VR_ON|PWREN|SUS_ON)([^A-Z]|$)/.test(u)) return;
+      var nt = tok(n);
+      if (nt.indexOf(t) >= 0 || t.indexOf(nt) >= 0){
+        var nodes = bv.nets[n] || [];
+        out.push({net:n, nodes:nodes.length, ref:(nodes[0]||[''])[0], pin:(nodes[0]||['',''])[1]});
+      }
+    });
+    out.sort(function(a,b){ return b.nodes - a.nodes; });
+    return out[0] || null;
+  }
+
+  /* Ranked list of what to re-check on a rail, most likely cause first. */
+  function rank(bv, pinNet, net){
+    var items = [];
+    if (!bv || !net || !bv.nets[net]) return items;
+    var a = window.BVLib.analyse(bv, pinNet, net);
+
+    a.series.forEach(function(s, i){
+      var zero = s.zero || /^0(_|R|\b)/i.test(s.v || '');
+      items.push({
+        kind: zero ? 'jumper' : (s.kind === 'ind' ? 'inductor' : 'series'),
+        ar: zero ? 'وصلة/مقاومة صفر أوم في مسار النت' : (s.kind === 'ind' ? 'ملف في مسار النت' : 'عنصر توالي في مسار النت'),
+        ref: s.ref, value: s.v || '', other: s.to,
+        coords: coords(bv, s.ref),
+        why: zero ? 'وصلة صفر أوم: لو مفتوحة النت ما يوصلش خالص. قيس continuity على الطرفين.'
+                 : 'عنصر في التوالي: مقاومة عالية أو مفتوح يخلي الجهد يقع تحت الحمل.',
+        w: 100 - i * 2
+      });
+    });
+
+    var en = findEnable(bv, net);
+    if (en){
+      items.push({
+        kind: 'enable', ar: 'خط التشغيل (enable) اللي بيشغل مولد النت',
+        ref: en.ref, pin: en.pin, other: en.net,
+        coords: en.ref ? coords(bv, en.ref) : '',
+        why: 'المولد ما بيطلعش جهد قبل ما الـ enable يوصل. لو الخط واقف على 0، العيب قبل النت نفسه.',
+        w: 88
+      });
+    }
+
+    a.caps.forEach(function(c, i){
+      items.push({
+        kind: 'cap', ar: 'مكثف على النت للأرضي (مشتبه short)',
+        ref: c.ref, value: c.v || '', other: 'GND',
+        coords: coords(bv, c.ref),
+        why: 'مكثف مضروب أو مسرّب بيسحب النت لتحت. افصل طرف واحد وقيس، أو قيس مقاومة النت للأرضي.',
+        w: 70 - i * 2
+      });
+    });
+
+    a.direct.forEach(function(d, i){
+      items.push({
+        kind: 'gnd', ar: 'عنصر بين النت والأرضي',
+        ref: d.ref, value: d.v || '', other: d.to,
+        coords: coords(bv, d.ref),
+        why: 'لو قيمته صفر أو مقاومته صغيرة، ده short مباشر على النت.',
+        w: 80 - i * 2
+      });
+    });
+
+    a.loads.forEach(function(l, i){
+      items.push({
+        kind: 'load', ar: 'حمل على النت (IC)',
+        ref: l.ref, value: l.v || '', pin: l.pins + ' رجل',
+        coords: coords(bv, l.ref),
+        why: 'لو النت واقع بعد ما تفصل الحمل، الـ IC نفسه هو اللي بيسحب.',
+        w: 45 - i * 3
+      });
+    });
+
+    var mp = window.BVLib.measurePoint(bv, net);
+    if (mp){
+      items.push({
+        kind: 'point', ar: 'آخر نقطة قياس معروفة',
+        ref: mp.kind === 'testpoint' ? mp.name : mp.ref, pin: mp.pin || '',
+        coords: mp.x != null ? ('X ' + mp.x + ' · Y ' + mp.y + ' mm · ' + (mp.side === 'T' ? 'TOP' : 'BOTTOM')) : '',
+        why: 'ابدأ من هنا عشان تعرف الجهد واقف عند النت نفسه ولا ضاع في المسار.',
+        w: 30
+      });
+    }
+
+    items.sort(function(x, y){ return y.w - x.w; });
+    return items;
+  }
+
+  return {rank:rank, isGnd:isGnd, coords:coords};
+})();
+
+</script>
+<script>
 /* Gemini API panel. The key stays in this browser (localStorage) and goes only to Google. */
 window.AI = (function(){
   "use strict";
@@ -676,6 +790,25 @@ window.AI = (function(){
       + 'Set confidence to "high" only for generic sequencing rules that apply to nearly every board; use "low" for anything specific to this model you are unsure of.';
   }
 
+  function buildFaultPrompt(kind, ctx){
+    var head = 'You are helping a laptop board-repair technician. Ground every answer in the material below. '
+      + 'If something is not in the material, say it is not in the file instead of inventing it.\n\n';
+    var body = 'RAIL: ' + (ctx.net || 'غير معروف') + '\n'
+      + 'STAGE: ' + (ctx.stage || '') + '\n'
+      + 'EXPECTED: ' + (ctx.expected || '') + '\n'
+      + 'HIS READING: ' + (ctx.reading || 'لم يكتب قراءة') + '\n'
+      + 'BOARDVIEW: ' + (ctx.bvSummary || 'لا يوجد بوردفيو محمّل') + '\n'
+      + 'RANKED SUSPECTS FROM THE FILE:\n' + (ctx.suspects || 'لا يوجد') + '\n'
+      + (ctx.pages ? ('SCHEMATIC EXCERPT:\n' + ctx.pages + '\n') : 'SCHEMATIC: not loaded\n');
+    var ask;
+    if (kind === 'rank') ask = 'TASK: re-rank these suspect points by how likely each one is to be the cause of this reading. '
+      + 'Answer in Arabic with technical terms in English, as a short numbered list: designator, what to measure, and the value you expect. '
+      + 'You may reorder or add a point, but say clearly when a point is your own judgement and not from the file.';
+    else if (kind === 'explain') ask = 'TASK: explain what this reading means on this rail, in Arabic with technical terms in English, in 4 lines max, then one line starting with "الخطوة التالية:".';
+    else ask = 'TASK: propose the next measurement step for this rail, in Arabic with technical terms in English, in 3 lines max.';
+    return head + body + '\n' + ask;
+  }
+
   async function listModels(){
     var key = getKey();
     if (!key) throw new Error('NO_KEY');
@@ -734,7 +867,7 @@ window.AI = (function(){
   }
 
   return {hasKey:hasKey, getKey:getKey, setKey:setKey, clearKey:clearKey, call:call, listModels:listModels,
-          buildPrompt:buildPrompt, buildModelPrompt:buildModelPrompt, summarise:summarise, errText:errText,
+          buildPrompt:buildPrompt, buildModelPrompt:buildModelPrompt, buildFaultPrompt:buildFaultPrompt, summarise:summarise, errText:errText,
           getModel:getModel, setModel:setModel, SUGGESTED:SUGGESTED, DEFAULT_MODEL:DEFAULT_MODEL, callsToday:callsToday};
 })();
 
@@ -1267,10 +1400,105 @@ window.AI = (function(){
       td.innerHTML = '<span class="mpBadge ' + (conf === 'high' ? 'ok' : '') + '">' + esc(conf === 'high' ? 'عالية' : (conf === 'low' ? 'ضعيفة' : (conf || 'غير مذكورة'))) + '</span>';
       tr.appendChild(td);
       tr.appendChild(el('td','muted', r.failures || '—'));
-      tbody.appendChild(tr);
     });
     tb.appendChild(tbody);
     box.appendChild(tb);
+  }
+
+  function designatorTag(ref, pin, host){
+    var t = el('span','tag click', ref + (pin ? ':' + pin : ''));
+    t.addEventListener('click', function(ev){
+      ev.stopPropagation();
+      var box = el('div');
+      box.style.cssText = 'margin-top:8px';
+      if (S.bv && S.bv.comp[ref]) box.appendChild(compCard(ref));
+      else box.appendChild(el('div','muted','المكوّن ' + ref + ' مش موجود في البوردفيو المحمّل.'));
+      if (host) host.appendChild(box);
+      if ($('q')) { $('q').value = ref; }
+    });
+    return t;
+  }
+
+  function buildChecklistInto(td, r){
+    td.innerHTML = '';
+    if (!r.net){
+      td.appendChild(el('div','muted','مفيش نت معروف للمرحلة دي، فمفيش نقاط فحص من الملف. استخدم قسم «معرفة الموديل» أو حمّل بوردفيو.'));
+      return;
+    }
+    if (!S.bv){
+      td.appendChild(el('div','muted','مفيش بوردفيو محمّل — نقاط الفحص بتحتاج البوردفيو عشان الإحداثيات والتوبولوجي.'));
+      return;
+    }
+    var items = window.FAULT.rank(S.bv, S.pinNet, r.net).slice(0, 12);
+    if (!items.length){
+      td.appendChild(el('div','muted','مفيش عناصر على النت ده في البوردفيو.'));
+      return;
+    }
+    var hd = el('div');
+    hd.style.cssText = 'font-weight:600;font-size:13.5px;margin:4px 0 2px';
+    hd.textContent = 'نقاط الفحص على ' + r.net + ' — الأرجح سببًا الأول';
+    td.appendChild(hd);
+    var tb = el('table');
+    tb.innerHTML = '<thead><tr><th>#</th><th>النوع</th><th>التصميم</th><th>القيمة</th><th>الإحداثيات</th><th>ليه</th></tr></thead>';
+    var tbody = el('tbody');
+    items.forEach(function(it, i){
+      var tr = el('tr');
+      tr.appendChild(el('td', null, String(i+1)));
+      tr.appendChild(el('td', null, it.ar));
+      var tdRef = el('td');
+      tdRef.appendChild(designatorTag(it.ref, it.pin, td));
+      tr.appendChild(tdRef);
+      tr.appendChild(el('td','mono', it.value || it.other || '—'));
+      tr.appendChild(el('td','mono', it.coords || '—'));
+      tr.appendChild(el('td','muted', it.why || ''));
+      tbody.appendChild(tr);
+    });
+    tb.appendChild(tbody);
+    td.appendChild(tb);
+
+    var aiRow = el('div');
+    aiRow.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px';
+    function aiBtn(label, kind){
+      var b = el('button', null, label);
+      b.style.cssText = 'padding:7px 12px;border-radius:8px;border:1px solid var(--brand);background:#fff;color:var(--brand);cursor:pointer;font-size:12.5px;font-weight:600';
+      b.addEventListener('click', function(ev){ ev.stopPropagation(); faultAi(r, kind, td); });
+      return b;
+    }
+    aiRow.appendChild(aiBtn('رتّب المشتبهين بالموديل', 'rank'));
+    aiRow.appendChild(aiBtn('اشرح قراءتي بالموديل', 'explain'));
+    aiRow.appendChild(aiBtn('اقترح الخطوة التالية بالموديل', 'next'));
+    td.appendChild(aiRow);
+  }
+
+  async function faultAi(r, kind, host){
+    if (!window.AI.hasKey()){ setAiOut('ما فيه مفتاح API محفوظ — الرتّب والشرح بالموديل محتاجين مفتاح من الإعدادات فوق.'); return; }
+    var items = (S.bv && r.net) ? window.FAULT.rank(S.bv, S.pinNet, r.net) : [];
+    var sus = items.map(function(it, i){
+      return (i+1) + ') ' + it.ar + ' — ' + it.ref + (it.pin ? ':' + it.pin : '') + (it.value ? ' (' + it.value + ')' : '')
+        + (it.coords ? ' — ' + it.coords : '') + (it.other ? ' — نت ' + it.other : '');
+    }).join('\n');
+    var pages = '';
+    if (S.pages.length && r.net){
+      var hits = [];
+      S.pages.forEach(function(pg){ if (pg.t.toUpperCase().indexOf(String(r.net).toUpperCase()) >= 0) hits.push(pg.p); });
+      if (hits.length){
+        var pg = S.pages.filter(function(x){ return x.p === hits[0]; })[0];
+        pages = 'page ' + hits[0] + ' lines mentioning the rail:\n' + pg.t.split('\n').filter(function(l){ return l.toUpperCase().indexOf(String(r.net).toUpperCase()) >= 0; }).slice(0, 12).join('\n');
+      }
+    }
+    var ctx = {
+      net: r.net, stage: r.stage.ar, expected: r.lo + '–' + r.hi + ' V',
+      reading: r.reading || '', suspects: sus || 'لا يوجد',
+      bvSummary: S.bv ? (S.bv.count.comps + ' components, ' + S.bv.count.nets + ' nets, coords: ' + (S.bv.hasCoords ? 'yes' : 'no')) : '',
+      pages: pages
+    };
+    var box = el('div','aiOut','بجيب ردّ الموديل…');
+    box.style.borderColor = '#b9d2e8';
+    host.appendChild(box);
+    try {
+      var text = await window.AI.call(window.AI.buildFaultPrompt(kind, ctx));
+      box.innerHTML = '<b>الموديل — اجتهاد، مش من الملف</b>\n\n' + esc(text);
+    } catch(e){ box.textContent = window.AI.errText(e); }
   }
 
   function renderPowerCard(){
@@ -1374,6 +1602,7 @@ window.AI = (function(){
       var saved = null;
       window.MEAS.items().forEach(function(it){ if ((it.net || '') === (r.net || '') && it.step === r.stage.key) saved = it; });
       if (saved && saved.value) inp.value = saved.value;
+      inp.addEventListener('input', function(){ r.reading = inp.value; verdict(); });
       inp.addEventListener('change', function(){
         var v = parseFloat(inp.value.replace(',', '.'));
         if (isNaN(v)) return;
@@ -1391,18 +1620,69 @@ window.AI = (function(){
       tr.appendChild(tdRead);
 
       var tdVerdict = el('td');
+      var trD = document.createElement('tr');
+      trD.hidden = true;
+      var tdD = document.createElement('td');
+      tdD.colSpan = 7;
+      tdD.style.background = '#fbfcfd';
+      trD.appendChild(tdD);
+      var builtChecklist = false;
+      function openChecklist(){
+        if (!builtChecklist){ buildChecklistInto(tdD, r); builtChecklist = true; }
+        trD.hidden = false;
+      }
+      tdStage.style.cursor = 'pointer';
+      tdStage.title = 'اضغط تفتح نقاط الفحص على النت ده';
+      tdStage.addEventListener('click', function(){
+        if (!builtChecklist){ buildChecklistInto(tdD, r); builtChecklist = true; }
+        trD.hidden = !trD.hidden;
+      });
+
+      var stuckBtn = el('button', null, 'أنا واقف هنا');
+      stuckBtn.style.cssText = 'margin-top:6px;padding:4px 9px;border-radius:7px;border:1px solid #b3261e;background:#fff;color:#b3261e;cursor:pointer;font-size:12px;font-weight:600';
+      stuckBtn.addEventListener('click', function(ev){
+        ev.stopPropagation();
+        S.stuck = (S.stuck === key) ? null : key;
+        openChecklist();
+        verdict();
+        if (S.stuck && trD.scrollIntoView) trD.scrollIntoView({block:'nearest'});
+      });
+
       function verdict(){
+        tdVerdict.innerHTML = '';
         var v = parseFloat(inp.value.replace(',', '.'));
-        if (isNaN(v)){ tdVerdict.innerHTML = '<span class="muted">—</span>'; return; }
-        var ok = (v >= r.lo && v <= r.hi);
-        tdVerdict.innerHTML = ok
-          ? '<span class="mpBadge ok">داخل المدى</span>'
-          : '<span class="mpBadge bad">خارج المدى</span><div class="muted">التالي: ' + esc(r.stage.gen) + '</div>';
+        var stuck = (S.stuck === key);
+        if (stuck){
+          var flag = el('span','mpBadge bad','واقف هنا');
+          tdVerdict.appendChild(flag);
+        }
+        if (isNaN(v) && !stuck){ tdVerdict.appendChild(el('span','muted','—')); return; }
+        if (!isNaN(v)){
+          var ok = (v >= r.lo && v <= r.hi);
+          var b = el('span', 'mpBadge ' + (ok ? 'ok' : 'bad'), ok ? 'داخل المدى' : 'خارج المدى');
+          tdVerdict.appendChild(b);
+        }
+        if (stuck || (!isNaN(v) && (v < r.lo || v > r.hi))){
+          var nx = el('div','muted','التالي: ' + r.stage.gen);
+          tdVerdict.appendChild(nx);
+          if (stuck && S.bv && r.net){
+            var sus = window.FAULT.rank(S.bv, S.pinNet, r.net).slice(0, 3);
+            if (sus.length){
+              var line = el('div','muted','ابدأ بـ: ');
+              sus.forEach(function(s2, i){
+                if (i) line.appendChild(document.createTextNode(' ← '));
+                line.appendChild(designatorTag(s2.ref, s2.pin, tdD));
+              });
+              tdVerdict.appendChild(line);
+            }
+          }
+        }
+        tdVerdict.appendChild(stuckBtn);
       }
       verdict();
       tr.appendChild(tdVerdict);
-
       tbody.appendChild(tr);
+      tbody.appendChild(trD);
     });
     tb.appendChild(tbody);
     host.appendChild(tb);
@@ -1679,6 +1959,5 @@ window.AI = (function(){
   function showErr(err){ setStatus('فشل التحميل: ' + esc(err && err.message ? err.message : err)); $('barwrap').hidden = true; }
 })();
 
-</script>
-</body>
+</script></body>
 </html>
