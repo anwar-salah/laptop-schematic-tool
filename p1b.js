@@ -464,6 +464,9 @@ window.BOARD = (function(){
   function reset(){ view.zoom = 1; view.ox = 0; view.oy = 0; }
   function getView(){ return {zoom:view.zoom, ox:view.ox, oy:view.oy}; }
   var lastInput = null;
+  var markers = [];
+  function setMarkers(list){ markers = (list || []).filter(function(m){ return m && m.x != null; }); }
+  function getMarkers(){ return markers; }
 
   function el(t, c, x){ var d = document.createElement(t); if (c) d.className = c; if (x != null) d.textContent = x; return d; }
   function mm(v){ return (v * 0.0254); }
@@ -522,6 +525,59 @@ window.BOARD = (function(){
       ctx.strokeStyle = '#3f6f8f';
       ctx.lineWidth = 1;
       ctx.beginPath(); ctx.arc(x, y, 2.2, 0, 6.284); ctx.stroke();
+    });
+
+    /* الوجه الحالي بخط كبير */
+    ctx.fillStyle = '#5b7b93';
+    ctx.font = 'bold 20px Consolas, monospace';
+    ctx.fillText(side === 'B' ? 'BOTTOM' : 'TOP', 10, 26);
+
+    /* معالم: الـ ICs الكبيرة والكونكتورات بأسمائها، من حدود رجولها */
+    var LAND = /^(PU|U|PQ|Q|PL|L|PJ|J|CN|CON|PJP|JP)\d/;
+    Object.keys(bv.comp).forEach(function(ref){
+      var c = bv.comp[ref];
+      if (!c || c.x == null) return;
+      if ((c.l === 'B' ? 'B' : 'T') !== side) return;
+      if (!LAND.test(ref)) return;
+      var pins = Object.keys(c.n || {}).map(function(k){ return c.n[k]; }).filter(function(a){ return a && a.length >= 2; });
+      if (pins.length < 8) return;
+      var xs = pins.map(function(a){ return px(a[0]); }), ys = pins.map(function(a){ return py(a[1]); });
+      var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs);
+      var y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
+      if (x1 - x0 < 14 || y1 - y0 < 14) return;
+      ctx.strokeStyle = '#2a4a63'; ctx.lineWidth = 1;
+      ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+      ctx.fillStyle = '#5b7b93'; ctx.font = '10px Consolas, monospace';
+      ctx.fillText(ref, x0 + 2, y0 - 3);
+    });
+
+    /* علامات القياس: الحالية كبيرة، الجاية مرقّمة، واللي اتقاس ✓ أو ✗ */
+    markers.forEach(function(m){
+      if ((m.side === 'B' ? 'B' : 'T') !== side) return;
+      var x = px(m.x), y = py(m.y);
+      var col = m.state === 'done-ok' ? '#34d399' : m.state === 'done-bad' ? '#f87171' : (m.state === 'cur' ? '#f8b400' : '#9fc7e8');
+      ctx.save();
+      if (m.state === 'cur'){
+        ctx.fillStyle = col;
+        ctx.beginPath(); ctx.arc(x, y, 7, 0, 6.284); ctx.fill();
+        ctx.strokeStyle = col; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(x, y, 14, 0, 6.284); ctx.stroke();
+      } else if (m.state === 'next'){
+        ctx.fillStyle = '#0c1116'; ctx.strokeStyle = col; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(x, y, 9, 0, 6.284); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = col; ctx.font = 'bold 11px Consolas, monospace';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(String(m.rank || ''), x, y);
+        ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
+      } else {
+        ctx.fillStyle = col; ctx.font = 'bold 15px Consolas, monospace';
+        ctx.fillText(m.state === 'done-ok' ? '✓' : '✗', x - 5, y + 5);
+      }
+      if (m.label){
+        ctx.fillStyle = '#e9eef4'; ctx.font = '11px Consolas, monospace';
+        ctx.fillText(m.label, x + 13, y + 15);
+      }
+      ctx.restore();
     });
 
     if (hi && bv.comp[hi] && bv.comp[hi].x != null){
@@ -626,7 +682,7 @@ window.BOARD = (function(){
   function setLastInput(inp){ lastInput = inp; }
   function getLastInput(){ return lastInput; }
 
-  return {draw:draw, nearest:nearest, zoomBy:zoomBy, zoomAt:zoomAt, pan:pan, reset:reset, setView:setView, getView:getView, bbox:bbox, saveFp:saveFp, refsFor:refsFor, compareToNearest:compareToNearest,
+  return {draw:draw, setMarkers:setMarkers, getMarkers:getMarkers, nearest:nearest, zoomBy:zoomBy, zoomAt:zoomAt, pan:pan, reset:reset, setView:setView, getView:getView, bbox:bbox, saveFp:saveFp, refsFor:refsFor, compareToNearest:compareToNearest,
           listen:listen, stopListen:stopListen, speechOk:speechOk, setLastInput:setLastInput, getLastInput:getLastInput,
           toNumber:toNumber, mm:mm};
 })();
