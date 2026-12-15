@@ -165,6 +165,11 @@ window.WORKSHOP = (function(){
   function msg(host){ var m = el('div','muted'); m.style.cssText = 'font-size:12.5px;margin-top:6px;min-height:16px'; host.appendChild(m); return m; }
 
   var CTX = {model:'', readings:[], bv:null, stuckNet:'', expected:'', stuckStage:'', suspects:[]};
+  var UI = null;
+  function setAuto(inp, val){
+    if (!inp) return;
+    if (inp.value === '' || inp.value === inp.dataset.auto){ inp.value = val || ''; inp.dataset.auto = inp.value; }
+  }
 
   function liveReadings(){
     if (!window.MEAS) return CTX.readings || [];
@@ -404,6 +409,9 @@ window.WORKSHOP = (function(){
     b5.appendChild(m5);
     d5.appendChild(b5);
     host.appendChild(d5);
+
+    [modelIn, netIn, expIn].forEach(function(i){ i.dataset.auto = i.value; });
+    UI = {model:modelIn, net:netIn, exp:expIn, paintCommon:paintCommon};
   }
 
   function refresh(ctx){
@@ -418,16 +426,11 @@ window.WORKSHOP = (function(){
     }
     var host = document.getElementById('workshop');
     if (!host) return;
-    /* keep whatever he already typed in the log form */
-    var keep = [];
-    try {
-      keep = Array.prototype.slice.call(host.querySelectorAll('input')).map(function(i){ return i.value; });
-    } catch(e){ keep = []; }
-    render(host);
-    if (keep.length){
-      var now = host.querySelectorAll('input');
-      for (var i=0;i<keep.length && i<now.length;i++){ if (keep[i]) now[i].value = keep[i]; }
-    }
+    if (!UI){ render(host); return; }
+    setAuto(UI.model, CTX.model);
+    setAuto(UI.net, CTX.stuckNet);
+    setAuto(UI.exp, CTX.expected);
+    try { UI.paintCommon(); } catch(e){}
   }
 
   return {refresh:refresh, addEntry:addEntry, entries:entries, commonFaults:commonFaults, compare:compare,
