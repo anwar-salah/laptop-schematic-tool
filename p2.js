@@ -394,7 +394,9 @@ window.AI = (function(){
     var kind = window.BVLib.identify(text);
     if (kind !== 'GENCAD'){
       $('bvName').textContent = file.name + ' — ' + kind;
-      setStatus('ملف البوردفيو ده (' + esc(kind) + ') مش مدعوم في النسخة دي. المدعوم حالياً GENCAD النصي (.cad). المخطط اتحمّل عادي والبحث فيه شغال.');
+      var fm = window.BVLib.formats();
+      setStatus('ملف البوردفيو ده (' + esc(kind) + ') مش مدعوم. بنقرا: ' + esc(fm.read.join('، ')) + '. مش بنقرا: '
+        + esc(fm.notRead.join(' — ')) + '. المخطط لو محمّل فالبحث فيه شغال عادي.');
       return;
     }
     try {
@@ -775,7 +777,19 @@ window.AI = (function(){
   function renderBoardCard(){
     var host = $('boardcard');
     if (!host) return;
-    if (!S.bv || !S.bv.hasCoords){ host.hidden = true; host.innerHTML = ''; return; }
+    if (!S.bv || !S.bv.hasCoords){
+      host.hidden = false;
+      host.innerHTML = '';
+      var hh = el('div');
+      hh.style.cssText = 'font-weight:700;font-size:16px;margin-bottom:4px';
+      hh.textContent = 'رسم البورد';
+      host.appendChild(hh);
+      var fm2 = window.BVLib.formats();
+      host.appendChild(el('div','muted','الرسم محتاج بوردفيو بإحداثيات. بنقرا: ' + fm2.read.join('، ') + '.'));
+      host.appendChild(el('div','muted','مش بنقرا: ' + fm2.notRead.join(' — ') + '.'));
+      if (S.bv && !S.bv.hasCoords) host.appendChild(el('div','muted','الملف المحمّل مفيهوش إحداثيات كفاية للرسم.'));
+      return;
+    }
     host.hidden = false;
     host.innerHTML = '';
     var h = el('div');
@@ -1368,7 +1382,9 @@ window.AI = (function(){
                   result:(it.lo != null && !isNaN(v)) ? ((v >= it.lo && v <= it.hi) ? 'داخل المدى' : 'خارج المدى') : ''};
         }),
         bv: S.bv,
-        stuckNet: (S.stuckNet || '')
+        stuckNet: (S.stuckNet || ''),
+        stuckStage: (S.stuckStage || ''),
+        suspects: (S.stuckSuspects || [])
       });
     }
     var host = $('powercard');
@@ -1380,7 +1396,7 @@ window.AI = (function(){
     bh.style.cssText = 'border:1px solid ' + (lvl==='none' ? '#6d2f2c' : '#2a4a63') + ';background:' + (lvl==='none' ? '#22100f' : '#0f2030') + ';border-radius:9px;padding:9px 11px;margin-bottom:10px;font-size:13.5px';
     bh.innerHTML = '<b>' + esc(lv.t) + '</b><div class="muted">' + esc(lv.d) + '</div>';
     host.appendChild(bh);
-    if (lvl === 'none'){ renderModelOnly(host); return; }
+    if (lvl === 'none'){ renderModelOnly(host); renderBoardCard(); return; }
     var sumBox = el('div');
     sumBox.id = 'stuckSummary';
     host.appendChild(sumBox);
@@ -1509,7 +1525,14 @@ window.AI = (function(){
         key:pKey(r.net, '', r.stage.key, r.stage.ar), net:r.net, ref:'', pin:'', stage:r.stage.ar, stageKey:r.stage.key,
         expected:(r.lo + '–' + r.hi + ' V'), expSrc:(r.rangeSrc === 'file' ? 'file' : 'generic'), kind:'V',
         part:'', suspects:(S.bv && r.net) ? window.FAULT.rank(S.bv, S.pinNet, r.net).slice(0,6).map(function(x){ return x.ref; }).join(',') : ''
-      }, function(){ verdict(); }));
+      }, function(pt){
+        verdict();
+        if (pt && pt.state === 'missing'){
+          S.stuck = key; S.stuckNet = r.net || ''; S.stuckStage = r.stage.ar;
+          S.stuckSuspects = (S.bv && r.net) ? window.FAULT.rank(S.bv, S.pinNet, r.net).slice(0, 5).map(function(x){ return x.ref; }) : [];
+          if (window.WORKSHOP) window.WORKSHOP.refresh({stuckStage:S.stuckStage, stuckNet:S.stuckNet, suspects:S.stuckSuspects});
+        }
+      }));
       tdPt.appendChild(actWrap);
       tr.appendChild(tdPt);
 
@@ -1563,6 +1586,9 @@ window.AI = (function(){
         ev.stopPropagation();
         S.stuck = (S.stuck === key) ? null : key;
         S.stuckNet = (S.stuck === key) ? (r.net || '') : '';
+        S.stuckStage = (S.stuck === key) ? r.stage.ar : '';
+        S.stuckSuspects = (S.stuck === key && S.bv && r.net) ? window.FAULT.rank(S.bv, S.pinNet, r.net).slice(0, 5).map(function(x){ return x.ref; }) : [];
+        if (window.WORKSHOP) window.WORKSHOP.refresh({stuckStage:S.stuckStage, stuckNet:S.stuckNet, suspects:S.stuckSuspects});
         openChecklist();
         verdict();
         if (S.stuck && trD.scrollIntoView) trD.scrollIntoView({block:'nearest'});
@@ -2020,6 +2046,7 @@ window.AI = (function(){
   }
   renderAiCard();
   renderPowerCard();
+  renderBoardCard();
   if (window.WORKSHOP) window.WORKSHOP.refresh({readings:[], bv:null});
   hookDrop('dropPdf','filePdf', loadPdf);
   hookDrop('dropBv','fileBv', loadBv);
