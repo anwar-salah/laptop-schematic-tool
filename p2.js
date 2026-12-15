@@ -705,12 +705,12 @@ window.AI = (function(){
 
   // ---------------- power sequence panel (file + inference + model) ----------------
   var STAGES = [
-    {key:'vin',  ar:'جهد الدخل والحماية', net:/^(VIN|DCIN|DC_IN|AD\+|PWR_SRC|V_ADP|ACIN|19V)/i, ex:/(CORE|PLL|PHASE|_SW|SENSE|PRIM|VCCIO|^VIN_?\d|_1VS)/i, lo:19, hi:20, gen:'راجع الشاحن والمقبس وحماية الدخل (موسفتات ومقاومة الحسّاس).'},
+    {key:'vin',  ar:'جهد الدخل والحماية', net:/^\+?(VIN|DCIN|DC_IN|AD\+|B\+|PWR_SRC|V_ADP|ACIN|19V)/i, ex:/(CORE|PLL|PHASE|_SW|SENSE|PRIM|VCCIO|^VIN_?\d|_1VS)/i, lo:19, hi:20, gen:'راجع الشاحن والمقبس وحماية الدخل (موسفتات ومقاومة الحسّاس).'},
     {key:'acok', ar:'ACOK من الشاحن', net:/(ACOK|AC_DET|ACDET|DCIN_CHG)/i, lo:2.9, hi:3.4, gen:'راجع IC الشاحن ومقسّم ACDET ولحامه.'},
     {key:'alw3', ar:'+3VALW (دائم)', net:/(3VALW|3\.3V_ALW|3V_ALW|3VSUS|3V_ALWP)/i, lo:3.2, hi:3.4, gen:'راجع مولد 3V الدائم: EN، الملف، الفيدباك.'},
     {key:'alw5', ar:'+5VALW (دائم)', net:/(5VALW|5V_ALW|5VSUS|5V_ALWP)/i, lo:4.85, hi:5.15, gen:'راجع مولد 5V الدائم: EN، الملف، الفيدباك.'},
     {key:'ec',   ar:'تغذية الـ EC', net:/(VALW_EC|3V_EC|EC_VCC|VCC_EC|EC_3V)/i, ex:/(PLL|CORE|SENSE)/i, lo:3.2, hi:3.4, gen:'راجع مسار تغذية الـ EC ومفتاحه.'},
-    {key:'slp4', ar:'SLP_S4#', net:/(SLP_S4|SUSC)/i, lo:3.2, hi:3.4, gen:'الـ EC/PCH لا يطلق S4: راجع RSMRST وتغذية الـ EC.'},
+    {key:'slp4', ar:'SLP_S4#', net:/(SLP_S4|SUSC(?!LK))/i, lo:3.2, hi:3.4, gen:'الـ EC/PCH لا يطلق S4: راجع RSMRST وتغذية الـ EC.'},
     {key:'slp3', ar:'SLP_S3#', net:/(SLP_S3|SUSB)/i, lo:3.2, hi:3.4, gen:'راجع مسار التشغيل من الـ EC و VR_ON.'},
     {key:'vcore',ar:'VCORE', net:/(VCORE|VCC_CORE|VCCCORE|VDDCR_CPU|CPU_CORE)/i, lo:0.6, hi:1.1, gen:'راجع VR_ON ومراحل التغذية والملفات.'},
     {key:'plt',  ar:'PLTRST#', net:/(PLTRST|PLT_RST)/i, lo:3.2, hi:3.4, gen:'راجع SYS_PWROK / DRAM_PWROK ودائرة الـ EC.'}
@@ -761,9 +761,8 @@ window.AI = (function(){
       });
       row.page = row.net ? pageOf(row.net) : null;
       // expected range: from the net name when it carries a voltage
-      var m = /(\d+(?:\.\d+)?)\s*V/.exec(row.net || '');
-      if (m){
-        var v = parseFloat(m[1]);
+      var v = window.BVLib.railVolts(row.net || '');
+      if (v != null){
         var tol = v >= 10 ? 0.6 : (v >= 4 ? 0.15 : 0.1);
         row.lo = +(v-tol).toFixed(2); row.hi = +(v+tol).toFixed(2); row.rangeSrc = 'file';
       } else {
@@ -1043,7 +1042,8 @@ window.AI = (function(){
         return;
       }
       var pt = window.MEAS.getPoint(ctx.key) || {};
-      pt.expected = j.expected; pt.expectedSrc = 'datasheet';
+      pt.expected = j.expected;
+      pt.expectedSrc = /\[grounding\]/.test(txt) ? 'datasheet' : 'model';
       pt.srcName = j.sourceName || ''; pt.page = j.page || ''; pt.srcUrl = j.sourceUrl || '';
       pt.net = ctx.net; pt.ref = ctx.ref; pt.pin = ctx.pin;
       window.MEAS.setPoint(ctx.key, pt);
@@ -1149,7 +1149,7 @@ window.AI = (function(){
       }
       if (pt.srcName){
         line.appendChild(el('span','muted',' — ' + pt.srcName + (pt.page ? (' ص ' + pt.page) : '')));
-        if (pt.srcUrl){
+        if (pt.srcUrl && /^https:\/\//i.test(pt.srcUrl)){
           var a = el('a', null, 'لينك');
           a.href = pt.srcUrl; a.target = '_blank'; a.rel = 'noreferrer';
           a.style.cssText = 'font-size:12px;margin-inline-start:6px;color:var(--brand2)';
@@ -2047,6 +2047,19 @@ window.AI = (function(){
   renderAiCard();
   renderPowerCard();
   renderBoardCard();
+  (function(){
+    var f = document.querySelector('.mpFoot');
+    if (!f || !window.MEAS) return;
+    var b = document.createElement('button');
+    b.textContent = 'جهاز جديد';
+    b.title = 'يبدأ شغل على جهاز تاني — القياسات والقرارات بتتحفظ تحت رقم الجهاز';
+    b.addEventListener('click', function(){ window.MEAS.newJob(); });
+    f.appendChild(b);
+    var tag = document.createElement('div');
+    tag.style.cssText = 'flex:1 1 100%;font-size:11.5px;color:#93a1b0;text-align:center';
+    tag.textContent = 'الجهاز: ' + window.MEAS.jobName();
+    f.appendChild(tag);
+  })();
   if (window.WORKSHOP) window.WORKSHOP.refresh({readings:[], bv:null});
   hookDrop('dropPdf','filePdf', loadPdf);
   hookDrop('dropBv','fileBv', loadBv);
