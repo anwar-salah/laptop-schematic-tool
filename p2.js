@@ -412,8 +412,11 @@ window.AI = (function(){
     if (kind !== 'GENCAD'){
       $('bvName').textContent = file.name + ' — ' + kind;
       var fm = window.BVLib.formats();
-      setStatus('ملف البوردفيو ده (' + esc(kind) + ') مش مدعوم. بنقرا: ' + esc(fm.read.join('، ')) + '. مش بنقرا: '
-        + esc(fm.notRead.join(' — ')) + '. المخطط لو محمّل فالبحث فيه شغال عادي.');
+      setStatus('الملف ده مش من الصيغ اللي الأداة بتقراها (' + esc(kind) + ')، فمفيش رسم بورد ولا نقاط قياس منه. '
+        + 'بنقرا: ' + esc(fm.read.join('، ')) + '. مش بنقرا: ' + esc(fm.notRead.join(' — ')) + '. '
+        + 'الشغل هيكمل من المخطط PDF — ابحث بالنت أو برقم المكوّن من خانة البحث.');
+      var qq = $('q');
+      if (qq){ qq.focus(); if (qq.select) qq.select(); }
       return;
     }
     try {
@@ -876,6 +879,17 @@ window.AI = (function(){
       });
       return out;
     }
+    window.__focusNow = function(){
+      var mk = [];
+      try { mk = markersFor(); window.BOARD.setMarkers(mk); } catch(e){}
+      var cur = null;
+      mk.forEach(function(m){ if (!cur && m.state === 'cur') cur = m; });
+      if (cur){
+        try { window.BOARD.focusOn(cv, S.bv, cur.x, cur.y, cur.side, 2.4); } catch(e){}
+        S.__focusSig = cur.label + '@' + Math.round(cur.x) + ',' + Math.round(cur.y);
+      }
+      redraw();
+    };
     window.__redrawBoard = function(){
       cv.side = (S.__step && S.__step.side) ? S.__step.side : 'T';
       var mk = [];
@@ -893,6 +907,10 @@ window.AI = (function(){
     row.appendChild(b2('تكبير +', function(){ window.BOARD.zoomBy(1.25); redraw(); }, false));
     row.appendChild(b2('تصغير −', function(){ window.BOARD.zoomBy(0.8); redraw(); }, false));
     row.appendChild(b2('إعادة الضبط', function(){ window.BOARD.reset(); redraw(); }, false));
+    row.appendChild(b2('ركّز على النقطة', function(){
+      if (window.__focusNow) window.__focusNow();
+      else { window.BOARD.reset(); redraw(); }
+    }, false));
     row.appendChild(b2('🎤 قراءة صوتية (عربي)', function(){ voice('ar-EG'); }, true));
     row.appendChild(b2('🎤 English', function(){ voice('en-US'); }, false));
     row.appendChild(b2('احفظ كمرجع بورد سليم', function(){ saveRef(); }, false));
@@ -1350,6 +1368,14 @@ window.AI = (function(){
       td.appendChild(el('div','muted','مفيش عناصر على النت ده في البوردفيو.'));
       return;
     }
+    var iso0 = isolationPoint(r.net);
+    if (iso0){
+      var il = el('div');
+      il.style.cssText = 'margin:6px 0;border:1px solid #2a4a63;background:#0f2030;border-radius:8px;padding:7px 9px;font-size:13px';
+      il.appendChild(el('b', null, 'افصل/قِس هنا أولاً: ' + iso0.ref + (iso0.pin ? (':' + iso0.pin) : '') + ' — ' + iso0.what + (iso0.value ? (' ' + iso0.value) : '')));
+      il.appendChild(el('div','muted', iso0.why));
+      td.appendChild(il);
+    }
     var hd = el('div');
     hd.style.cssText = 'font-weight:600;font-size:13.5px;margin:4px 0 2px';
     hd.textContent = 'نقاط الفحص على ' + r.net + ' — الأرجح سببًا الأول';
@@ -1363,6 +1389,12 @@ window.AI = (function(){
       tr.appendChild(el('td', null, String(i+1)));
       var tdKind = el('td');
       tdKind.appendChild(el('div', null, it.ar));
+      if (it.iso){
+        var isoT = el('span','tag','نقطة فصل');
+        isoT.style.cssText = 'display:inline-block;margin-top:3px;border-color:#2a4a63;color:#9fc7e8;font-weight:700';
+        isoT.title = 'افصل من هنا تفصل المصدر عن الحمل بدل ما تشيل IC';
+        tdKind.appendChild(isoT);
+      }
       var dis = el('span','tag', it.disasm ? 'يحتاج فك/قلب البورد' : 'بدون فك');
       dis.style.marginTop = '3px';
       dis.style.display = 'inline-block';
@@ -1389,6 +1421,21 @@ window.AI = (function(){
     });
     tb.appendChild(tbody);
     td.appendChild(tb);
+
+    var prot = [];
+    try { prot = (S.bv && r.net) ? window.FAULT.protections(S.bv, S.pinNet, r.net) : []; } catch(e){ prot = []; }
+    if (prot.length){
+      var pbox = el('div');
+      pbox.style.cssText = 'margin-top:8px;border:1px solid #6b5320;background:#1d1a10;border-radius:8px;padding:8px 10px';
+      pbox.appendChild(el('div', null, 'حمايات وضبط على النت ده — الإشارة الواقعة هنا غالبًا مش short على الباور:'));
+      prot.forEach(function(pp){
+        var l = el('div','muted');
+        l.style.cssText = 'font-size:12.5px;margin-top:3px';
+        l.textContent = '• ' + pp.ref + (pp.pin ? (':' + pp.pin) : '') + ' → ' + pp.net + (pp.value ? (' · ' + pp.value) : '') + ' — ' + pp.why;
+        pbox.appendChild(l);
+      });
+      td.appendChild(pbox);
+    }
 
     var aiRow = el('div');
     aiRow.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px';
@@ -1509,7 +1556,46 @@ window.AI = (function(){
     host.appendChild(cap);
   }
 
+  /* أول نقطة فصل على النت: وصلة 0Ω أو مكثف/ملف أو مقاومة حسّاس */
+  function isolationPoint(net){
+    if (!S.bv || !net) return null;
+    var items = [];
+    try { items = window.FAULT.rank(S.bv, S.pinNet, net); } catch(e){ items = []; }
+    for (var i = 0; i < items.length; i++){
+      if (items[i].iso){
+        var it = items[i];
+        return {ref:it.ref, pin:it.pin || '', what:(it.cat === 'inductor' ? 'ملف الفلتر' : (it.cat === 'jumper' ? 'وصلة 0Ω' : 'عنصر توالي/حسّاس')),
+                value:it.value || '', why:'افصل من هنا تفصل المصدر عن الحمل قبل ما تشيل أي IC.'};
+      }
+    }
+    try {
+      var coil = window.FAULT.railCoil(S.bv, S.pinNet, net);
+      if (coil && coil.ref) return {ref:coil.ref, pin:'', what:'ملف الفلتر', value:coil.value || '', why:'افصل من هنا تفصل المصدر عن الحمل قبل ما تشيل أي IC.'};
+    } catch(e){}
+    return null;
+  }
+
   /* بورد جديد: القياسات بتاعة بورد تاني ما تظهرش، والحالة تبدأ فاضية */
+  /* وضع القياس: يخفي الكروت الجانبية ويسبّب كارت الخطوة والخريطة، والزرار بيرجّع كل حاجة */
+  var BENCH_KEY = 'schematic_bench_mode_v1';
+  function benchOn(){
+    try { var v = localStorage.getItem(BENCH_KEY); return v === null ? true : v === '1'; } catch(e){ return true; }
+  }
+  function applyBench(){
+    var on = benchOn();
+    ['workshop','aicard'].forEach(function(id){
+      var e2 = $(id);
+      if (!e2) return;
+      e2.style.display = on ? 'none' : '';
+    });
+    var btnEl = $('benchToggle');
+    if (btnEl) btnEl.textContent = on ? 'وضع القياس — اعرض كل حاجة' : 'وضع القياس — اختصر الشاشة';
+  }
+  function toggleBench(){
+    try { localStorage.setItem(BENCH_KEY, benchOn() ? '0' : '1'); } catch(e){}
+    applyBench();
+  }
+
   function resetBoardScope(){
     S.stuck = null; S.stuckNet = ''; S.stuckStage = ''; S.stuckSuspects = [];
     S.__focusSig = '';
@@ -1518,6 +1604,7 @@ window.AI = (function(){
     try {
       if (window.MEAS && window.MEAS.setBoard) window.MEAS.setBoard(S.bvName || S.pdfName || '');
     } catch(e){}
+    try { applyBench(); } catch(e){}
   }
 
   function syncStuckFromPoints(){
@@ -1595,6 +1682,14 @@ window.AI = (function(){
       box.style.cssText = 'border:1px solid #6d2f2c;background:#22100f;border-radius:9px;padding:9px 11px;margin-bottom:10px;font-size:13.5px';
       box.appendChild(el('div', null, 'المرحلة المتوقفة: ' + failRow.stage.ar + (net ? (' — ' + net) : '')));
       box.appendChild(el('div','muted','الخطوة التالية من المرحلة دي لوحدها: ' + failRow.stage.gen));
+      var iso1 = isolationPoint(net);
+      if (iso1){
+        var il2 = el('div');
+        il2.style.cssText = 'margin:4px 0;font-size:13px';
+        il2.appendChild(el('b', null, 'افصل/قِس هنا أولاً: ' + iso1.ref + (iso1.pin ? (':' + iso1.pin) : '') + ' — ' + iso1.what + (iso1.value ? (' ' + iso1.value) : '')));
+        il2.appendChild(el('div','muted', iso1.why));
+        box.appendChild(il2);
+      }
       if (sus.length){
         var line = el('div','muted','ابدأ بـ: ');
         sus.forEach(function(s2, i){
@@ -2238,6 +2333,8 @@ window.AI = (function(){
     f.appendChild(tag);
   })();
   if (window.WORKSHOP) window.WORKSHOP.refresh({readings:[], bv:null});
+  if ($('benchToggle')) $('benchToggle').addEventListener('click', toggleBench);
+  try { applyBench(); } catch(e){}
   hookDrop('dropPdf','filePdf', loadPdf);
   hookDrop('dropBv','fileBv', loadBv);
   $('go').addEventListener('click', doSearch);
@@ -2488,15 +2585,38 @@ window.AI = (function(){
       if (!r.net){ box.appendChild(el('div','muted','مفيش نت معروف للمرحلة دي.')); body.appendChild(box); return; }
       var items = (S.bv ? window.FAULT.rank(S.bv, S.pinNet, r.net).slice(0, 12) : []);
       box.appendChild(el('div','muted','المفروض: ' + r.lo + '–' + r.hi + ' V · المصدر: ' + (r.rangeSrc === 'file' ? 'من اسم النت في الملف' : 'تقدير عام')));
+      var isoD = isolationPoint(r.net);
+      if (isoD){
+        var ilD = el('div');
+        ilD.style.cssText = 'margin:6px 0;border:1px solid #2a4a63;background:#0f2030;border-radius:8px;padding:7px 9px';
+        ilD.appendChild(el('b', null, 'افصل/قِس هنا أولاً: ' + isoD.ref + (isoD.pin ? (':' + isoD.pin) : '') + ' — ' + isoD.what + (isoD.value ? (' ' + isoD.value) : '')));
+        ilD.appendChild(el('div','muted', isoD.why));
+        box.appendChild(ilD);
+      }
       items.forEach(function(it, i){
         var line = el('div');
         line.style.cssText = 'padding:6px 0;border-bottom:1px solid var(--line);font-size:13px';
         line.appendChild(el('b', null, (i+1) + '. ' + it.ref + (it.pin ? (':' + it.pin) : '')));
+        if (it.iso){
+          var t0 = el('span','tag','نقطة فصل');
+          t0.style.cssText = 'margin-inline-start:6px;border-color:#2a4a63;color:#9fc7e8';
+          line.appendChild(t0);
+        }
         line.appendChild(el('span','muted',' — ' + it.ar + (it.value ? (' · ' + it.value) : '')));
         if (it.expected) line.appendChild(el('div','muted','المفروض: ' + it.expected));
         box.appendChild(line);
       });
       if (!items.length) box.appendChild(el('div','muted','مفيش عناصر على النت ده في البوردفيو.'));
+      var pr = [];
+      try { pr = (S.bv && r.net) ? window.FAULT.protections(S.bv, S.pinNet, r.net) : []; } catch(e){ pr = []; }
+      if (pr.length){
+        box.appendChild(el('div','muted','حمايات وضبط — إشارة واقعة هنا مش شرطها short على الباور:'));
+        pr.forEach(function(pp){
+          var l = el('div','muted','• ' + pp.ref + (pp.pin ? (':' + pp.pin) : '') + ' → ' + pp.net + ' — ' + pp.why);
+          l.style.fontSize = '12.5px';
+          box.appendChild(l);
+        });
+      }
       body.appendChild(box);
     });
   }
