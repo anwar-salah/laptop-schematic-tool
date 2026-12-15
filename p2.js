@@ -444,9 +444,10 @@ window.AI = (function(){
 
     var qu = q.toUpperCase(), qn = norm(q);
     var exact = [], near = [];
+    var des = /^[A-Z]{1,3}\d{2,4}$/.test(qu);
     S.lines.forEach(function(L){
-      if (L.u.indexOf(qu) >= 0) exact.push(L);
-      else if (qn.length >= 4 && L.n.indexOf(qn) >= 0) near.push(L);
+      if (des ? window.hasToken(L.s, q) : L.u.indexOf(qu) >= 0) exact.push(L);
+      else if (!des && qn.length >= 4 && L.n.indexOf(qn) >= 0) near.push(L);
     });
     S.current = q;
     var netHit = S.bv && S.bv.nets[q];
@@ -651,7 +652,7 @@ window.AI = (function(){
   function compCard(ref){
     var bv = S.bv, c = bv && bv.comp[ref];
     var pages = [];
-    S.pages.forEach(function(pg){ if (pg.t.toUpperCase().indexOf(ref) >= 0) pages.push(pg.p); });
+    S.pages.forEach(function(pg){ if (window.hasToken(pg.t, ref)) pages.push(pg.p); });
     var card = el('div','card');
     var t = el('div');
     t.style.cssText = 'font-weight:600;font-size:16px';
@@ -739,7 +740,7 @@ window.AI = (function(){
 
   function pageOf(q){
     for (var i=0;i<S.pages.length;i++){
-      if (S.pages[i].t.toUpperCase().indexOf(String(q).toUpperCase()) >= 0) return S.pages[i].p;
+      if (window.hasToken(S.pages[i].t, q)) return S.pages[i].p;
     }
     return null;
   }
@@ -1349,7 +1350,7 @@ window.AI = (function(){
     var pages = '';
     if (S.pages.length && r.net){
       var hits = [];
-      S.pages.forEach(function(pg){ if (pg.t.toUpperCase().indexOf(String(r.net).toUpperCase()) >= 0) hits.push(pg.p); });
+      S.pages.forEach(function(pg){ if (window.hasToken(pg.t, r.net)) hits.push(pg.p); });
       if (hits.length){
         var pg = S.pages.filter(function(x){ return x.p === hits[0]; })[0];
         pages = 'page ' + hits[0] + ' lines mentioning the rail:\n' + pg.t.split('\n').filter(function(l){ return l.toUpperCase().indexOf(String(r.net).toUpperCase()) >= 0; }).slice(0, 12).join('\n');
@@ -1368,6 +1369,66 @@ window.AI = (function(){
       var text = await window.AI.call(window.AI.buildFaultPrompt(kind, ctx));
       box.innerHTML = '<b>الموديل — اجتهاد، مش من الملف</b>\n\n' + esc(text);
     } catch(e){ box.textContent = window.AI.errText(e); }
+  }
+
+  /* visual fault path: stages as a flow, coloured by state */
+  function flowState(r){
+    var pt = window.MEAS.getPoint(pKey(r.net, '', r.stage.key, r.stage.ar)) || {};
+    if (pt.state === 'missing') return 'missing';
+    if (pt.state === 'present') return 'passed';
+    if (pt.state === 'value'){
+      var v = parseFloat(String(pt.value).replace(',', '.'));
+      if (!isNaN(v)) return (v >= r.lo && v <= r.hi) ? 'passed' : 'missing';
+    }
+    return 'unmeasured';
+  }
+  function paintFlow(){
+    var host = $('powerflow');
+    if (!host || !S.__rows) return;
+    host.innerHTML = '';
+    var rows = S.__rows;
+    var stuckIdx = -1;
+    rows.forEach(function(r, i){ if (stuckIdx < 0 && flowState(r) === 'missing') stuckIdx = i; });
+
+    var bar = el('div');
+    bar.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;direction:rtl;margin:2px 0 6px';
+    rows.forEach(function(r, i){
+      var st = flowState(r);
+      var n = el('button');
+      n.style.cssText = 'padding:8px 12px;border-radius:10px;font-size:12.5px;font-weight:700;cursor:pointer;border:2px solid;'
+        + (st === 'passed' ? 'border-color:#1f6b45;background:#0d2018;color:#34d399'
+          : st === 'missing' ? 'border-color:#8d3a34;background:#2a1210;color:#f87171'
+          : 'border-color:#2b3644;background:#141a21;color:#93a1b0');
+      if (i === stuckIdx) n.style.boxShadow = '0 0 0 3px rgba(248,180,0,.45)';
+      if (stuckIdx >= 0 && i > stuckIdx) n.style.opacity = '.45';
+      n.textContent = (i + 1) + '. ' + r.stage.ar;
+      n.title = st === 'passed' ? 'عدّى' : (st === 'missing' ? 'واقف هنا' : 'لسه ما اتقاسش');
+      n.addEventListener('click', function(){
+        var trs = Array.from(document.querySelectorAll('#powercard tbody tr')).filter(function(x){ return x.children.length > 3; });
+        var tr = trs[i];
+        if (!tr) return;
+        tr.children[1].click();
+        tr.scrollIntoView({block:'center'});
+      });
+      bar.appendChild(n);
+      if (i < rows.length - 1){
+        var a = el('span', null, '←');
+        a.style.cssText = 'color:' + (stuckIdx >= 0 && i < stuckIdx ? '#34d399' : '#39424d') + ';font-weight:700';
+        bar.appendChild(a);
+      }
+    });
+    host.appendChild(bar);
+
+    var cap = el('div','muted');
+    cap.style.cssText = 'font-size:12px;margin-bottom:10px';
+    if (stuckIdx >= 0){
+      var r0 = rows[stuckIdx];
+      cap.textContent = 'العطل اتحصر عند ' + r0.stage.ar + (r0.net ? (' — ' + r0.net) : '') + '. المسار اللي قبله عدّى، واللي بعده لسه ما اتقاسش.';
+      cap.style.color = '#e8d9b5';
+    } else {
+      cap.textContent = 'أخضر = عدّى، أحمر = واقف، رمادي = لسه ما اتقاسش. اضغط أي مرحلة تفتح نقاطها.';
+    }
+    host.appendChild(cap);
   }
 
   function renderPowerCard(){
@@ -1401,6 +1462,7 @@ window.AI = (function(){
     sumBox.id = 'stuckSummary';
     host.appendChild(sumBox);
     window.__updateStuck = function(){
+      paintFlow();
       sumBox.innerHTML = '';
       var all = window.MEAS.allPoints();
       var first = null;
@@ -1442,6 +1504,11 @@ window.AI = (function(){
     renderBoardCard();
     var built = buildStages();
     var rows = built.rows;
+    S.__rows = rows;
+    var flowHost = el('div');
+    flowHost.id = 'powerflow';
+    host.appendChild(flowHost);
+    setTimeout(paintFlow, 0);
 
     // model rows (if any) merged in by net/rail name
     if (S.aiStages && S.aiStages.length){
@@ -1947,7 +2014,7 @@ window.AI = (function(){
         if (mp) L.push('  نقطة قياس: ' + (mp.kind === 'testpoint' ? ('test point ' + mp.name) : (mp.ref + ':' + mp.pin)) + (mp.x != null ? (' — X ' + mp.x + ' / Y ' + mp.y + ' mm ' + (mp.side === 'T' ? 'TOP' : 'BOTTOM')) : ''));
       }
       var pagesHit = [];
-      S.pages.forEach(function(pg){ if (pg.t.toUpperCase().indexOf(q.toUpperCase()) >= 0) pagesHit.push(pg.p); });
+      S.pages.forEach(function(pg){ if (window.hasToken(pg.t, q)) pagesHit.push(pg.p); });
       if (pagesHit.length) L.push('  صفحات المخطط: ' + pagesHit.slice(0,8).join(', '));
     }
 
