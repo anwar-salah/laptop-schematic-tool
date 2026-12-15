@@ -332,6 +332,21 @@ window.MEAS = (function(){
   function keyOf(it){ return (it.ref || '') + '|' + (it.net || '') + '|' + (it.label || ''); }
 
   // expected range from a rail name when it carries a voltage (+3.3V_ALW -> 3.2-3.4 V)
+  var KIND_UNIT = {V:'V', R:'Ω', D:'V', C:'Ω', A:'A'};
+  function unitFor(kind){ return KIND_UNIT[kind] || 'V'; }
+  /* verdict per measurement kind, not volts only */
+  function verdictFor(kind, value, lo, hi){
+    var v = parseFloat(String(value).replace(',', '.'));
+    if (isNaN(v)) return {cls:'', txt:'—'};
+    if (kind === 'R'){
+      if (lo != null && hi != null) return (v >= lo && v <= hi) ? {cls:'ok', txt:'داخل المدى'} : {cls:'bad', txt:'خارج المدى'};
+      return v >= 1000 ? {cls:'ok', txt:'مقاومة عالية (سليم)'} : {cls:'bad', txt:'مقاومة منخفضة — مشتبه short'};
+    }
+    if (kind === 'C') return v <= 2 ? {cls:'ok', txt:'استمرارية موجودة'} : {cls:'bad', txt:'مفيش استمرارية'};
+    if (kind === 'D') return (v >= 0.25 && v <= 0.85) ? {cls:'ok', txt:'وصلة ديود طبيعية'} : {cls:'bad', txt:'قراءة ديود غير طبيعية'};
+    if (kind === 'A') return (lo != null && hi != null) ? ((v >= lo && v <= hi) ? {cls:'ok', txt:'داخل المدى'} : {cls:'bad', txt:'خارج المدى'}) : {cls:'', txt:'—'};
+    return (lo != null && hi != null) ? ((v >= lo && v <= hi) ? {cls:'ok', txt:'داخل المدى'} : {cls:'bad', txt:'خارج المدى'}) : {cls:'', txt:'—'};
+  }
   function rangeFromName(net){
     var m = /(\d+(?:\.\d+)?)\s*V/.exec(String(net || ''));
     if (!m) return null;
@@ -352,11 +367,13 @@ window.MEAS = (function(){
     var found = null;
     for (var i=0;i<items.length;i++){ if (keyOf(items[i]) === k) found = items[i]; }
     if (found){
-      found.lo = it.lo; found.hi = it.hi; found.unit = it.unit; found.pin = it.pin || found.pin;
+      found.lo = it.lo; found.hi = it.hi; found.unit = it.unit || unitFor(it.kind || found.kind || 'V'); found.pin = it.pin || found.pin;
+      if (it.kind) found.kind = it.kind;
       if (it.value != null && it.value !== '') found.value = it.value;
     } else {
       items.push({label:it.label||it.net||it.ref, net:it.net||'', ref:it.ref||'', pin:it.pin||'',
-                  lo:(it.lo==null?null:it.lo), hi:(it.hi==null?null:it.hi), unit:it.unit||'V',
+                  lo:(it.lo==null?null:it.lo), hi:(it.hi==null?null:it.hi), unit:it.unit || unitFor(it.kind || 'V'),
+                  kind:it.kind || 'V',
                   value:(it.value==null?'':it.value), step:it.step||'', ts:Date.now()});
     }
     save(); render();
@@ -497,7 +514,7 @@ window.MEAS = (function(){
   });
 
   return {add:add, render:render, items:function(){ return items; },
-          setPoint:setPoint, getPoint:getPoint, keyOf:keyOf, setValue:setValue, allPoints:function(){ return points; },
+          setPoint:setPoint, getPoint:getPoint, keyOf:keyOf, setValue:setValue, verdictFor:verdictFor, unitFor:unitFor, allPoints:function(){ return points; },
           setOrder:setOrder, getOrder:getOrder};
 })();
 
@@ -556,7 +573,7 @@ window.FAULT = (function(){
         ar: zero ? 'وصلة/مقاومة صفر أوم في مسار النت' : (s.kind === 'ind' ? 'ملف في مسار النت' : 'عنصر توالي في مسار النت'),
         ref: s.ref, value: s.v || '', other: s.to,
         coords: coords(bv, s.ref),
-        expected: '0 Ω (continuity)', expSrc: 'file',
+        expected: '0 Ω (continuity)', expSrc: 'file', kind: 'C',
         why: zero ? 'وصلة صفر أوم: لو مفتوحة النت ما يوصلش خالص. قيس continuity على الطرفين.'
                  : 'عنصر في التوالي: مقاومة عالية أو مفتوح يخلي الجهد يقع تحت الحمل.',
         w: 100 - i * 2
@@ -569,7 +586,7 @@ window.FAULT = (function(){
         kind: 'enable', ar: 'خط التشغيل (enable) اللي بيشغل مولد النت',
         ref: en.ref, pin: en.pin, other: en.net,
         coords: en.ref ? coords(bv, en.ref) : '',
-        expected: '', expSrc: '',
+        expected: '', expSrc: '', kind: 'V',
         why: 'المولد ما بيطلعش جهد قبل ما الـ enable يوصل. لو الخط واقف على 0، العيب قبل النت نفسه.',
         w: 88
       });
@@ -580,7 +597,7 @@ window.FAULT = (function(){
         kind: 'cap', ar: 'مكثف على النت للأرضي (مشتبه short)',
         ref: c.ref, value: c.v || '', other: 'GND',
         coords: coords(bv, c.ref),
-        expected: 'مقاومة للأرضي عالية (مش short)', expSrc: 'generic',
+        expected: 'مقاومة للأرضي عالية (مش short)', expSrc: 'generic', kind: 'R',
         why: 'مكثف مضروب أو مسرّب بيسحب النت لتحت. افصل طرف واحد وقيس، أو قيس مقاومة النت للأرضي.',
         w: 70 - i * 2
       });
@@ -591,7 +608,7 @@ window.FAULT = (function(){
         kind: 'gnd', ar: 'عنصر بين النت والأرضي',
         ref: d.ref, value: d.v || '', other: d.to,
         coords: coords(bv, d.ref),
-        expected: 'مقاومة كبيرة (مش 0)', expSrc: 'generic',
+        expected: 'مقاومة كبيرة (مش 0)', expSrc: 'generic', kind: 'R',
         why: 'لو قيمته صفر أو مقاومته صغيرة، ده short مباشر على النت.',
         w: 80 - i * 2
       });
@@ -624,6 +641,8 @@ window.FAULT = (function(){
       var sd = (it.kind === 'point' && /BOTTOM/.test(it.coords || '')) ? 'B' : (it.ref ? sideOf(bv, it.ref) : '');
       it.side = sd;
       it.disasm = (sd === 'B');
+      /* a name match on an enable line is a possibility, not a certainty */
+      if (it.kind === 'enable') it.caveat = 'الـ enable ده مطابق بالاسم — احتمال، مش تأكيد؛ أكّده من دائرة المولد نفسها.';
     });
     items.sort(function(x, y){
       if (x.disasm !== y.disasm) return x.disasm ? 1 : -1;
