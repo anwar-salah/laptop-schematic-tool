@@ -129,11 +129,19 @@
   <div id="out"></div>
 </main>
 <script>
-  (function(){
-    var s=document.createElement('script');
-    s.src=(location.protocol==='file:')?'pdf.min.js':'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/legacy/build/pdf.min.js';
-    s.async=false; document.write(s.outerHTML);
-  })();
+/* pdf.js loader: local file when opened offline, CDN when served from the web */
+(function(){
+  var s=document.createElement('script');
+  s.src=(location.protocol==='file:')?'pdf.min.js':'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/legacy/build/pdf.min.js';
+  s.onload=function(){
+    try{ pdfjsLib.GlobalWorkerOptions.workerSrc = (location.protocol==='file:') ? 'pdf.worker.min.js' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/legacy/build/pdf.worker.min.js'; }catch(e){}
+  };
+  s.onerror=function(){
+    var st=document.getElementById('status');
+    if(st) st.innerHTML='<b style="color:#b3261e">تعذّر تحميل محرك PDF من الإنترنت.</b> افتح الصفحة وأنت متصل، أو نزّل النسخة الأوفلاين.';
+  };
+  document.head.appendChild(s);
+})();
 </script>
 <script>
 /* GENCAD boardview parser + net analysis. Runs fully in the browser. */
@@ -590,8 +598,27 @@ window.MEAS = (function(){
 window.AI = (function(){
   "use strict";
   var KEY_STORE = 'schematic_gemini_key_v1';
-  var MODEL = 'gemini-2.0-flash';
-  var ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models/' + MODEL + ':generateContent';
+  var MODEL_STORE = 'schematic_gemini_model_v1';
+  var COUNT_STORE = 'schematic_gemini_calls_v1';
+  var DEFAULT_MODEL = 'gemini-3.1-flash-lite';          // Flash Lite: 500/day, 15 RPM on the free tier
+  var SUGGESTED = ['gemini-3.1-flash-lite','gemini-3.5-flash-lite','gemini-2.5-flash-lite','gemini-2.0-flash-lite','gemini-3.8-flash'];
+  var BASE = 'https://generativelanguage.googleapis.com/v1beta/';
+
+  function getModel(){ try { return localStorage.getItem(MODEL_STORE) || DEFAULT_MODEL; } catch(e){ return DEFAULT_MODEL; } }
+  function setModel(m){ try { localStorage.setItem(MODEL_STORE, m); } catch(e){} }
+
+  function today(){ var d = new Date(); return d.getFullYear()+'-'+(d.getMonth()+1)+'-'+d.getDate(); }
+  function callsToday(){
+    try { var c = JSON.parse(localStorage.getItem(COUNT_STORE)||'{}'); return (c.day===today()? c.n : 0); } catch(e){ return 0; }
+  }
+  function bumpCalls(){
+    try {
+      var c = JSON.parse(localStorage.getItem(COUNT_STORE)||'{}');
+      if (c.day !== today()) c = {day:today(), n:0};
+      c.n = (c.n||0)+1;
+      localStorage.setItem(COUNT_STORE, JSON.stringify(c));
+    } catch(e){}
+  }
 
   function getKey(){ try { return localStorage.getItem(KEY_STORE) || ''; } catch(e){ return ''; } }
   function setKey(k){ try { localStorage.setItem(KEY_STORE, k.trim()); } catch(e){} }
@@ -640,23 +667,47 @@ window.AI = (function(){
     return head + body + '\n\n' + ask;
   }
 
-  async function call(text){
+  async function listModels(){
     var key = getKey();
     if (!key) throw new Error('NO_KEY');
     var res;
     try {
-      res = await fetch(ENDPOINT + '?key=' + encodeURIComponent(key), {
-        method:'POST', headers:{'Content-Type':'application/json'},
+      res = await fetch(BASE + 'models?pageSize=200', {headers:{'x-goog-api-key': key}});
+    } catch(e){ throw new Error('NETWORK'); }
+    if (!res.ok){
+      var m = '';
+      try { var j = await res.json(); m = (j.error && j.error.message) || ''; } catch(e){}
+      if (res.status === 400 || res.status === 403) throw new Error('BAD_KEY: ' + m);
+      if (res.status === 429) throw new Error('QUOTA: ' + m);
+      throw new Error('HTTP_' + res.status + ': ' + m);
+    }
+    var data = await res.json();
+    return (data.models || []).filter(function(m){
+      return (m.supportedGenerationMethods || []).indexOf('generateContent') >= 0;
+    }).map(function(m){ return String(m.name || '').replace(/^models\//,''); });
+  }
+
+  async function call(text){
+    var key = getKey();
+    if (!key) throw new Error('NO_KEY');
+    var model = getModel();
+    var res;
+    try {
+      res = await fetch(BASE + 'models/' + encodeURIComponent(model) + ':generateContent', {
+        method:'POST',
+        headers:{'Content-Type':'application/json','x-goog-api-key': key},
         body: JSON.stringify({contents:[{parts:[{text:text}]}], generationConfig:{temperature:0.2, maxOutputTokens:4096}})
       });
     } catch(e){ throw new Error('NETWORK'); }
     if (!res.ok){
       var msg = '';
       try { var j = await res.json(); msg = (j.error && j.error.message) || ''; } catch(e){}
+      if (res.status === 404) throw new Error('NO_MODEL: ' + model + ' — ' + msg);
       if (res.status === 400 || res.status === 403) throw new Error('BAD_KEY: ' + msg);
       if (res.status === 429) throw new Error('QUOTA: ' + msg);
       throw new Error('HTTP_' + res.status + ': ' + msg);
     }
+    bumpCalls();
     var data = await res.json();
     var cand = data.candidates && data.candidates[0];
     var parts = (cand && cand.content && cand.content.parts) || [];
@@ -667,13 +718,15 @@ window.AI = (function(){
     var m = String(e && e.message || e);
     if (m.indexOf('NO_KEY') === 0) return 'ما فيه مفتاح API محفوظ. الصق المفتاح في الإعدادات فوق — باقي الأداة شغالة عادي بدونه.';
     if (m.indexOf('BAD_KEY') === 0) return 'المفتاح مرفوض أو مش مفعّل لهذا الموديل. راجع المفتاح في Google AI Studio.';
-    if (m.indexOf('QUOTA') === 0) return 'تجاوزت حصة الاستخدام (quota) أو حدود الدقيقة على مفتاحك. استنى شوية أو استخدم مفتاح تاني.';
+    if (m.indexOf('NO_MODEL') === 0) return 'الموديل المختار مش متاح لمفتاحك. اضغط «تحقق من الموديلات المتاحة» واختار واحد من القائمة. (' + m.slice(10) + ')';
+    if (m.indexOf('QUOTA') === 0) return 'تجاوزت حصة الاستخدام (quota) أو حدود الدقيقة على مفتاحك. الفلاش العادي عليه 20 طلب في اليوم بس — استخدم Flash Lite (500 في اليوم، 15 في الدقيقة) أو استنى.';
     if (m.indexOf('NETWORK') === 0) return 'ما قدرتش أوصل لخدمة Gemini (شبكة أو حجب). جرّب تاني.';
     return 'خطأ من الخدمة: ' + m;
   }
 
-  return {hasKey:hasKey, getKey:getKey, setKey:setKey, clearKey:clearKey, call:call,
-          buildPrompt:buildPrompt, summarise:summarise, errText:errText, MODEL:MODEL};
+  return {hasKey:hasKey, getKey:getKey, setKey:setKey, clearKey:clearKey, call:call, listModels:listModels,
+          buildPrompt:buildPrompt, summarise:summarise, errText:errText,
+          getModel:getModel, setModel:setModel, SUGGESTED:SUGGESTED, DEFAULT_MODEL:DEFAULT_MODEL, callsToday:callsToday};
 })();
 
 </script>
@@ -683,7 +736,7 @@ window.AI = (function(){
   "use strict";
   var S = {pages:[], pdfName:'', lines:[], bv:null, bvName:'', pinNet:{}};
   var $ = function(id){ return document.getElementById(id); };
-  pdfjsLib.GlobalWorkerOptions.workerSrc = (location.protocol==='file:') ? 'pdf.worker.min.js' : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/legacy/build/pdf.worker.min.js';
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
 
   function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
   function rxEsc(s){ return String(s).replace(/[.*+?^${}()|[\]\\]/g,'\\$&'); }
@@ -1060,59 +1113,213 @@ window.AI = (function(){
   function msg(t){ var d = el('div','card empty'); d.textContent = t; return d; }
 
 
-  // ---------------- inferred power sequence ----------------
+  // ---------------- power sequence panel (file + inference + model) ----------------
+  var STAGES = [
+    {key:'vin',  ar:'جهد الدخل والحماية', net:/^(VIN|DCIN|DC_IN|AD\+|PWR_SRC|V_ADP|ACIN|19V)/i, ex:/(CORE|PLL|PHASE|_SW|SENSE|PRIM|VCCIO|^VIN_?\d|_1VS)/i, lo:19, hi:20, gen:'راجع الشاحن والمقبس وحماية الدخل (موسفتات ومقاومة الحسّاس).'},
+    {key:'acok', ar:'ACOK من الشاحن', net:/(ACOK|AC_DET|ACDET|DCIN_CHG)/i, lo:2.9, hi:3.4, gen:'راجع IC الشاحن ومقسّم ACDET ولحامه.'},
+    {key:'alw3', ar:'+3VALW (دائم)', net:/(3VALW|3\.3V_ALW|3V_ALW|3VSUS|3V_ALWP)/i, lo:3.2, hi:3.4, gen:'راجع مولد 3V الدائم: EN، الملف، الفيدباك.'},
+    {key:'alw5', ar:'+5VALW (دائم)', net:/(5VALW|5V_ALW|5VSUS|5V_ALWP)/i, lo:4.85, hi:5.15, gen:'راجع مولد 5V الدائم: EN، الملف، الفيدباك.'},
+    {key:'ec',   ar:'تغذية الـ EC', net:/(VALW_EC|3V_EC|EC_VCC|VCC_EC|EC_3V)/i, ex:/(PLL|CORE|SENSE)/i, lo:3.2, hi:3.4, gen:'راجع مسار تغذية الـ EC ومفتاحه.'},
+    {key:'slp4', ar:'SLP_S4#', net:/(SLP_S4|SUSC)/i, lo:3.2, hi:3.4, gen:'الـ EC/PCH لا يطلق S4: راجع RSMRST وتغذية الـ EC.'},
+    {key:'slp3', ar:'SLP_S3#', net:/(SLP_S3|SUSB)/i, lo:3.2, hi:3.4, gen:'راجع مسار التشغيل من الـ EC و VR_ON.'},
+    {key:'vcore',ar:'VCORE', net:/(VCORE|VCC_CORE|VCCCORE|VDDCR_CPU|CPU_CORE)/i, lo:0.6, hi:1.1, gen:'راجع VR_ON ومراحل التغذية والملفات.'},
+    {key:'plt',  ar:'PLTRST#', net:/(PLTRST|PLT_RST)/i, lo:3.2, hi:3.4, gen:'راجع SYS_PWROK / DRAM_PWROK ودائرة الـ EC.'}
+  ];
+
+  function pickNet(board, re, ex){
+    var cands = [];
+    function ok(n){ return !ex || !ex.test(n); }
+    if (board.bv){
+      Object.keys(board.bv.nets).forEach(function(n){
+        if (re.test(n) && ok(n)) cands.push({net:n, nodes:(board.bv.nets[n]||[]).length, src:'file'});
+      });
+    }
+    if (!cands.length && S.pages.length){
+      var counts = {};
+      S.lines.forEach(function(L){
+        (L.s.match(/[+]?[A-Z0-9][A-Z0-9_+#.\-]{2,}/g) || []).forEach(function(t){
+          if (re.test(t) && ok(t)) counts[t] = (counts[t]||0)+1;
+        });
+      });
+      Object.keys(counts).forEach(function(n){ cands.push({net:n, nodes:counts[n], src:'file'}); });
+    }
+    cands.sort(function(a,b){ return b.nodes - a.nodes; });
+    return cands[0] || null;
+  }
+
+  function pageOf(q){
+    for (var i=0;i<S.pages.length;i++){
+      if (S.pages[i].t.toUpperCase().indexOf(String(q).toUpperCase()) >= 0) return S.pages[i].p;
+    }
+    return null;
+  }
+
+  function buildStages(){
+    var pageLines = {};
+    S.pages.forEach(function(pg){ pageLines[pg.p] = pg.t.split('\n').filter(function(x){ return !!x; }); });
+    var inf = window.POWER.infer(S.bv, pageLines);
+    var rows = [];
+    STAGES.forEach(function(st){
+      var hit = pickNet({bv:S.bv}, st.net, st.ex);
+      var row = {stage:st, net:hit? hit.net : '', src:'file', model:null, inf:null};
+      if (!hit) row.src = 'generic';
+      // measure point from the boardview when we have one
+      if (row.net && S.bv) row.mp = window.BVLib.measurePoint(S.bv, row.net);
+      // matching inferred stage: an IC whose output rail matches this net family
+      inf.stages.forEach(function(is){
+        if (!row.inf && is.out && st.net.test(is.out)) row.inf = is;
+      });
+      row.page = row.net ? pageOf(row.net) : null;
+      // expected range: from the net name when it carries a voltage
+      var m = /(\d+(?:\.\d+)?)\s*V/.exec(row.net || '');
+      if (m){
+        var v = parseFloat(m[1]);
+        var tol = v >= 10 ? 0.6 : (v >= 4 ? 0.15 : 0.1);
+        row.lo = +(v-tol).toFixed(2); row.hi = +(v+tol).toFixed(2); row.rangeSrc = 'file';
+      } else {
+        row.lo = st.lo; row.hi = st.hi; row.rangeSrc = 'generic';
+      }
+      rows.push(row);
+    });
+    return {rows:rows, signals:inf.signals};
+  }
+
   function renderPowerCard(){
     var host = $('powercard');
     if (!S.pages.length && !S.bv){ host.hidden = true; return; }
     host.hidden = false;
     host.innerHTML = '';
-    var pageLines = {};
-    S.pages.forEach(function(pg){
-      pageLines[pg.p] = pg.t.split('\n').filter(function(x){ return !!x; });
-    });
-    var res = window.POWER.infer(S.bv, pageLines);
-    var h = el('div');
-    h.style.cssText = 'font-weight:600;font-size:16px;margin-bottom:4px';
-    h.textContent = 'تسلسل الباور المقترح';
-    host.appendChild(h);
-    var note = el('div','aiNote');
-    note.innerHTML = 'ده <b>مستنتج</b> من أطراف التشغيل (EN / VR_ON / PWR_EN) في البوردفيو ومن أسماء الإشارات في المخطط — مش مقروء من المخطط كتسلسل. راجعه وصحّحه. الخطوات اللي مالهاش طرف تشغيل معروف بتظهر كـ «قالب عام».';
-    host.appendChild(note);
+    var built = buildStages();
+    var rows = built.rows;
 
-    if (!res.stages.length){
-      host.appendChild(el('div','muted', S.bv ? 'ما لقيتش أطراف تشغيل (EN/VR_ON) على أي IC في البوردفيو.' : 'حمّل ملف بوردفيو (GENCAD .cad) عشان الأداة تستنتج السلسلة من أطراف التشغيل.'));
-    } else {
-      var tb = el('table');
-      tb.innerHTML = '<thead><tr><th>#</th><th>IC</th><th>طرف التشغيل</th><th>الخرج</th><th>صفحة</th><th>قياس</th></tr></thead>';
-      var tbody = el('tbody');
-      res.stages.slice(0,20).forEach(function(st, i){
-        var tr = el('tr');
-        tr.appendChild(el('td', null, String(i+1)));
-        var td = el('td'); td.appendChild(el('span','tag', st.ic)); tr.appendChild(td);
-        tr.appendChild(el('td','mono', st.enable || 'GENERIC'));
-        tr.appendChild(el('td','mono', st.out || 'GENERIC'));
-        tr.appendChild(el('td', null, st.page ? ('صفحة ' + st.page) : '—'));
-        var td6 = el('td');
-        var b = el('button', null, 'أضف');
-        b.style.cssText = 'padding:4px 10px;border-radius:7px;border:1px solid var(--brand);background:#fff;color:var(--brand);cursor:pointer;font-size:12.5px';
-        b.addEventListener('click', function(){
-          window.MEAS.add({label:'خرج ' + st.ic, net:st.out || '', ref:st.ic, pin:'', lo:null, hi:null, unit:'V', step:i+1});
+    // model rows (if any) merged in by net/rail name
+    if (S.aiStages && S.aiStages.length){
+      rows.forEach(function(r){
+        var best = null;
+        S.aiStages.forEach(function(a){
+          if (best) return;
+          var an = (a.net || a.rail || '').toUpperCase();
+          if (r.net && an && (an === r.net.toUpperCase() || an.indexOf(r.net.toUpperCase()) >= 0 || r.net.toUpperCase().indexOf(an) >= 0)) best = a;
         });
-        td6.appendChild(b); tr.appendChild(td6);
-        tbody.appendChild(tr);
+        if (!best && r.stage.key){
+          // fall back to matching the stage keyword in the model rail text
+          S.aiStages.forEach(function(a){
+            if (best) return;
+            var an = (a.net || a.rail || '').toUpperCase();
+            if (an.indexOf(r.stage.ar.toUpperCase()) >= 0) best = a;
+          });
+        }
+        if (best) r.model = best;
       });
-      tb.appendChild(tbody); host.appendChild(tb);
-      if (res.stages.length > 20) host.appendChild(el('div','muted','عرضت أول 20 خطوة من ' + res.stages.length + '.'));
     }
 
-    if (res.signals.length){
+    var h = el('div');
+    h.style.cssText = 'font-weight:600;font-size:16px;margin-bottom:4px';
+    h.textContent = 'تسلسل الباور — مرحلة بمرحلة';
+    host.appendChild(h);
+    host.appendChild(el('div','aiNote','كل صف: المرحلة، النت، المدى المتوقع، مكان القياس، قراءتك، والحكم. المصدر مكتوب على كل خانة: «الملف» يعني من البوردفيو/المخطط، «قالب عام» يعني قيمة افتراضية مش من الملف، «الموديل» يعني جايه من Gemini. لو الملف والموديل اختلفوا، الاتنين بيظهروا.'));
+
+    var tb = el('table');
+    tb.innerHTML = '<thead><tr><th>#</th><th>المرحلة</th><th>النت</th><th>المتوقع</th><th>مكان القياس</th><th>قراءتك</th><th>الحكم</th></tr></thead>';
+    var tbody = el('tbody');
+    rows.forEach(function(r, i){
+      var tr = el('tr');
+
+      tr.appendChild(el('td', null, String(i+1)));
+
+      var tdStage = el('td');
+      tdStage.innerHTML = '<b>' + esc(r.stage.ar) + '</b>'
+        + (r.page ? '<div class="muted">صفحة ' + r.page + '</div>' : '');
+      tr.appendChild(tdStage);
+
+      var tdNet = el('td','mono', r.net || '—');
+      if (r.model && r.model.net && r.net && r.model.net.toUpperCase() !== r.net.toUpperCase()){
+        tdNet.innerHTML = '<span class="tag">' + esc(r.net) + '</span><div class="muted">الموديل: <span class="tag">' + esc(r.model.net) + '</span></div>';
+      } else if (!r.net && r.model && r.model.net){
+        tdNet.innerHTML = '<span class="tag">' + esc(r.model.net) + '</span><div class="muted">من الموديل</div>';
+      }
+      tr.appendChild(tdNet);
+
+      var tdExp = el('td','mono');
+      var exp = r.lo + '–' + r.hi + ' V';
+      var expSrc = (r.rangeSrc === 'file') ? 'الملف' : 'قالب عام';
+      var html = '<span>' + exp + '</span><div class="muted">' + expSrc + '</div>';
+      if (r.model && r.model.expected && String(r.model.expected).replace(/\s/g,'') !== exp.replace(/\s/g,'')){
+        html += '<div class="muted">الموديل: <span class="tag">' + esc(r.model.expected) + '</span></div>';
+      }
+      tdExp.innerHTML = html;
+      tr.appendChild(tdExp);
+
+      var tdPt = el('td');
+      var pt = r.mp || null;
+      var refTxt = (r.inf && r.inf.ic) ? r.inf.ic : (r.model && r.model.ref ? r.model.ref : '');
+      var refSrc = (r.inf && r.inf.ic) ? 'الملف' : (r.model && r.model.ref ? 'الموديل' : '');
+      if (pt && pt.kind === 'testpoint'){
+        tdPt.innerHTML = '<span class="tag">' + esc(pt.name) + '</span>'
+          + (pt.x != null ? '<div class="muted mono">X ' + pt.x + ' · Y ' + pt.y + ' mm · ' + (pt.side==='T'?'TOP':'BOTTOM') + '</div>' : '');
+      } else if (pt){
+        tdPt.innerHTML = '<span class="tag">' + esc(pt.ref) + ':' + esc(pt.pin) + '</span>'
+          + (pt.x != null ? '<div class="muted mono">X ' + pt.x + ' · Y ' + pt.y + ' mm · ' + (pt.side==='T'?'TOP':'BOTTOM') + '</div>' : '');
+      } else if (refTxt){
+        tdPt.innerHTML = '<span class="tag">' + esc(refTxt) + '</span><div class="muted">' + refSrc + '</div>';
+      } else {
+        tdPt.innerHTML = '<span class="muted">قالب عام — مفيش طرف معروف</span>';
+      }
+      if (r.model && r.model.ref && refTxt && r.model.ref.toUpperCase() !== String(refTxt).toUpperCase()){
+        tdPt.innerHTML += '<div class="muted">الموديل: <span class="tag">' + esc(r.model.ref) + (r.model.pin ? ':' + esc(r.model.pin) : '') + '</span></div>';
+      }
+      tr.appendChild(tdPt);
+
+      // reading
+      var tdRead = el('td');
+      var inp = document.createElement('input');
+      inp.type = 'text'; inp.inputMode = 'decimal'; inp.placeholder = 'قراءة';
+      inp.style.cssText = 'width:80px;padding:5px 7px;border:1px solid var(--line);border-radius:7px;font-family:Consolas,monospace;direction:ltr';
+      var key = (r.net || r.stage.key) + '|' + r.stage.key;
+      var saved = null;
+      window.MEAS.items().forEach(function(it){ if ((it.net || '') === (r.net || '') && it.step === r.stage.key) saved = it; });
+      if (saved && saved.value) inp.value = saved.value;
+      inp.addEventListener('change', function(){
+        var v = parseFloat(inp.value.replace(',', '.'));
+        if (isNaN(v)) return;
+        window.MEAS.add({label:r.stage.ar, net:r.net || '', ref:(pt && pt.kind==='pin') ? pt.ref : (refTxt || ''), pin:(pt && pt.pin) || '',
+                         lo:r.lo, hi:r.hi, unit:'V', step:r.stage.key});
+        var items = window.MEAS.items();
+        for (var k=0;k<items.length;k++){
+          if ((items[k].net||'') === (r.net||'') && items[k].step === r.stage.key){ items[k].value = inp.value; }
+        }
+        try { localStorage.setItem('schematic_measurements_v1', JSON.stringify(items)); } catch(e){}
+        window.MEAS.render();
+        verdict();
+      });
+      tdRead.appendChild(inp);
+      tr.appendChild(tdRead);
+
+      var tdVerdict = el('td');
+      function verdict(){
+        var v = parseFloat(inp.value.replace(',', '.'));
+        if (isNaN(v)){ tdVerdict.innerHTML = '<span class="muted">—</span>'; return; }
+        var ok = (v >= r.lo && v <= r.hi);
+        tdVerdict.innerHTML = ok
+          ? '<span class="mpBadge ok">داخل المدى</span>'
+          : '<span class="mpBadge bad">خارج المدى</span><div class="muted">التالي: ' + esc(r.stage.gen) + '</div>';
+      }
+      verdict();
+      tr.appendChild(tdVerdict);
+
+      tbody.appendChild(tr);
+    });
+    tb.appendChild(tbody);
+    host.appendChild(tb);
+
+    if (built.signals.length){
       var sh = el('div');
       sh.style.cssText = 'margin-top:12px;font-weight:600;font-size:14px';
-      sh.textContent = 'الإشارات المسماة اللي ظهرت في المخطط';
+      sh.textContent = 'إشارات مسماة ظهرت في المخطط';
       host.appendChild(sh);
       var ul = el('div');
       ul.style.cssText = 'margin-top:6px;display:flex;gap:6px;flex-wrap:wrap';
-      res.signals.forEach(function(sg){
+      built.signals.forEach(function(sg){
         var t = el('span','tag click', sg.name + ' · ص ' + sg.pages.join(','));
         t.addEventListener('click', function(){ $('q').value = sg.name; doSearch(); });
         ul.appendChild(t);
@@ -1151,6 +1358,44 @@ window.AI = (function(){
     del.addEventListener('click', function(){ window.AI.clearKey(); inp.value=''; setAiOut('تم حذف المفتاح من المتصفح.'); });
     row.appendChild(inp); row.appendChild(save); row.appendChild(del);
     host.appendChild(row);
+
+    var mrow = el('div');
+    mrow.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center';
+    var lab = el('span','muted','الموديل:');
+    var sel = document.createElement('select');
+    sel.style.cssText = 'padding:7px 10px;border:1px solid var(--line);border-radius:8px;font-family:Consolas,monospace;direction:ltr;min-width:250px';
+    var opts = window.AI.SUGGESTED.slice();
+    if (opts.indexOf(window.AI.getModel()) < 0) opts.unshift(window.AI.getModel());
+    opts.forEach(function(m){
+      var o = document.createElement('option');
+      o.value = m; o.textContent = m + (/-lite/.test(m) ? '  (500/يوم)' : '  (20/يوم)');
+      if (m === window.AI.getModel()) o.selected = true;
+      sel.appendChild(o);
+    });
+    sel.addEventListener('change', function(){ window.AI.setModel(sel.value); setAiOut('الموديل: ' + sel.value); });
+    var check = el('button', null, 'تحقق من الموديلات المتاحة');
+    check.style.cssText = 'padding:7px 12px;border-radius:8px;border:1px solid var(--brand);background:#fff;color:var(--brand);cursor:pointer;font-size:12.5px;font-weight:600';
+    check.addEventListener('click', async function(){
+      setAiOut('بجيب الموديلات المتاحة لمفتاحك…');
+      try {
+        var list = await window.AI.listModels();
+        if (!list.length){ setAiOut('المفتاح رجّع قائمة فاضية.'); return; }
+        sel.innerHTML = '';
+        var lite = list.filter(function(m){ return /lite/.test(m); });
+        var rest = list.filter(function(m){ return !/lite/.test(m); });
+        lite.concat(rest).forEach(function(m){
+          var o = document.createElement('option');
+          o.value = m; o.textContent = m + (/-lite/.test(m) ? '  (موصى به)' : '');
+          sel.appendChild(o);
+        });
+        var pick = lite.filter(function(m){ return /flash-lite/.test(m); })[0] || lite[0] || list[0];
+        sel.value = pick; window.AI.setModel(pick);
+        setAiOut('الموديلات المتاحة: ' + list.length + ' — اخترت ' + pick + '. (طلبات النهاردة: ' + window.AI.callsToday() + ')');
+      } catch(e){ setAiOut(window.AI.errText(e)); }
+    });
+    mrow.appendChild(lab); mrow.appendChild(sel); mrow.appendChild(check);
+    host.appendChild(mrow);
+    host.appendChild(el('div','muted','افتراضي: Flash Lite (حصة 500 طلب في اليوم، 15 في الدقيقة) بدل الفلاش العادي (20 في اليوم) عشان ما تحرقش حصتك على تحليل واحد.'));
 
     var actions = el('div');
     actions.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:10px';
@@ -1291,46 +1536,17 @@ window.AI = (function(){
   }
 
   function renderAiSequence(rows, raw){
+    S.aiStages = rows;
+    renderPowerCard();
     var host = $('aicard');
-    var old = $('aiCompare');
-    if (old) old.remove();
-    var box = el('div');
-    box.id = 'aiCompare';
-    box.style.marginTop = '12px';
-    var h = el('div');
-    h.style.cssText = 'font-weight:600;font-size:14px;margin-bottom:4px';
-    h.textContent = 'مقارنة: تسلسل الموديل (يمين) مع التسلسل المستنتج من البوردفيو (شمال)';
-    box.appendChild(h);
-    box.appendChild(el('div','aiNote','العمود اليمين من الموديل: مش مقروء من ملفك، وما بيستبدلش التسلسل المستنتج. الصفوف الملوّنة هي اللي فيهم اختلاف.'));
-
-    var pageLines = {};
-    S.pages.forEach(function(pg){ pageLines[pg.p] = pg.t.split('\n').filter(function(x){ return !!x; }); });
-    var inferred = window.POWER.infer(S.bv, pageLines).stages || [];
-    var max = Math.max(rows.length, inferred.length);
-    var tb = el('table');
-    tb.className = 'cmp';
-    tb.innerHTML = '<thead><tr><th>#</th><th>الموديل: الخرج</th><th>الموديل: القياس</th><th>المتوقع</th><th>المستنتج: IC</th><th>طرف التشغيل</th></tr></thead>';
-    var tbody = el('tbody');
-    for (var i=0;i<max;i++){
-      var a = rows[i] || {}, b = inferred[i] || {};
-      var tr = el('tr');
-      tr.appendChild(el('td', null, String(i+1)));
-      var c1 = el('td','mono', a.net || a.rail || '—'); tr.appendChild(c1);
-      var c2 = el('td','mono', (a.ref || '—') + (a.pin ? ':' + a.pin : '')); tr.appendChild(c2);
-      tr.appendChild(el('td','mono', a.expected || '—'));
-      var c4 = el('td','mono', b.ic || '—'); tr.appendChild(c4);
-      var c5 = el('td','mono', b.enable || 'GENERIC'); tr.appendChild(c5);
-      var differ = (a.net || a.rail || '').toUpperCase() !== (b.out || '').toUpperCase();
-      if (differ) tr.classList.add('miss');
-      tbody.appendChild(tr);
-    }
-    tb.appendChild(tbody);
-    box.appendChild(tb);
-    var pre = el('details');
-    pre.appendChild(el('summary', null, 'الردّ الكامل من الموديل'));
-    var p = el('div','aiOut', raw);
-    pre.appendChild(p);
-    box.appendChild(pre);
+    var box = $('aiCompare');
+    if (box) box.remove();
+    box = el('div'); box.id = 'aiCompare'; box.style.marginTop = '12px';
+    box.appendChild(el('div','aiNote','ردّ الموديل اندمج في جدول تسلسل الباور فوق كعمود إضافي على كل صف (مكتوب عليه «الموديل»). ما استبدلش قيم الملف، والاختلافات ظاهرة في نفس الصف.'));
+    var det = el('details');
+    det.appendChild(el('summary', null, 'الردّ الكامل من الموديل'));
+    det.appendChild(el('div','aiOut', raw));
+    box.appendChild(det);
     host.appendChild(box);
   }
 
