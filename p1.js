@@ -407,9 +407,19 @@ window.MEAS = (function(){
     location.reload();
   }
   function jobName(){ return JOB || 'default'; }
-  function POINT_KEY(){ return 'schematic_points_v1::' + jobName(); }
-  function ORDER_KEY(){ return 'schematic_rank_order_v1::' + jobName(); }
-  function ITEMS_KEY(){ return 'schematic_measurements_v1::' + jobName(); }
+  var SCOPE = '';   /* اسم البورد الحالي: القياسات ما تختلطش بين بوردين */
+  function scopeSuffix(){ return SCOPE ? ('::' + SCOPE) : ''; }
+  function POINT_KEY(){ return 'schematic_points_v1::' + jobName() + scopeSuffix(); }
+  function ORDER_KEY(){ return 'schematic_rank_order_v1::' + jobName() + scopeSuffix(); }
+  function ITEMS_KEY(){ return 'schematic_measurements_v1::' + jobName() + scopeSuffix(); }
+  function setBoard(name){
+    var n = String(name || '').replace(/[\\/:*?"<>|]/g, '_').slice(0, 80);
+    if (n === SCOPE) return false;
+    SCOPE = n;
+    loadPoints();
+    items = load();
+    return true;
+  }
   var orders = {};
   var points = {};
   function loadPoints(){ try { points = JSON.parse(localStorage.getItem(POINT_KEY()) || '{}'); } catch(e){ points = {}; }
@@ -421,12 +431,21 @@ window.MEAS = (function(){
   function getOrder(net){ return orders[net] || null; }
 
   function load(){
-    try { items = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch(e){ items = []; }
+    var raw = null;
+    try { raw = localStorage.getItem(ITEMS_KEY()); } catch(e){}
+    if (raw == null){
+      /* one-time migration from the old fixed key */
+      try {
+        raw = localStorage.getItem(KEY);
+        if (raw != null){ try { localStorage.setItem(ITEMS_KEY(), raw); } catch(e){} }
+      } catch(e){}
+    }
+    try { items = JSON.parse(raw || '[]'); } catch(e){ items = []; }
     if (!Array.isArray(items)) items = [];
     return items;
   }
   function save(){
-    try { localStorage.setItem(KEY, JSON.stringify(items)); } catch(e){}
+    try { localStorage.setItem(ITEMS_KEY(), JSON.stringify(items)); } catch(e){}
   }
   function esc(s){ return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
   function keyOf(it){ return (it.ref || '') + '|' + (it.net || '') + '|' + (it.label || ''); }
@@ -614,7 +633,7 @@ window.MEAS = (function(){
   });
 
   return {add:add, render:render, items:function(){ return items; },
-          setPoint:setPoint, getPoint:getPoint, keyOf:keyOf, setValue:setValue, newJob:newJob, jobName:jobName, verdictFor:verdictFor, unitFor:unitFor, allPoints:function(){ return points; },
+          setPoint:setPoint, getPoint:getPoint, setBoard:setBoard, board:function(){ return SCOPE; }, keyOf:keyOf, setValue:setValue, newJob:newJob, jobName:jobName, verdictFor:verdictFor, unitFor:unitFor, allPoints:function(){ return points; },
           setOrder:setOrder, getOrder:getOrder};
 })();
 
@@ -669,7 +688,7 @@ window.FAULT = (function(){
     a.series.forEach(function(s, i){
       var zero = s.zero || /^0(_|R|\b)/i.test(s.v || '');
       items.push({
-        kind: zero ? 'jumper' : (s.kind === 'ind' ? 'inductor' : 'series'),
+        cat: zero ? 'jumper' : (s.kind === 'ind' ? 'inductor' : 'series'),
         ar: zero ? 'وصلة/مقاومة صفر أوم في مسار النت' : (s.kind === 'ind' ? 'ملف في مسار النت' : 'عنصر توالي في مسار النت'),
         ref: s.ref, value: s.v || '', other: s.to,
         coords: coords(bv, s.ref),
@@ -682,7 +701,7 @@ window.FAULT = (function(){
 
     findEnables(bv, pinNet, net).forEach(function(en){
       items.push({
-        kind: 'enable', ar: 'خط التشغيل (enable) اللي بيشغل مولد النت',
+        cat: 'enable', kind: 'V', ar: 'خط التشغيل (enable) اللي بيشغل مولد النت',
         ref: en.ref, pin: en.pin, other: en.net,
         coords: coords(bv, en.ref),
         expected: '', expSrc: '', unitKind: 'V',
@@ -693,7 +712,7 @@ window.FAULT = (function(){
 
     a.caps.forEach(function(c, i){
       items.push({
-        kind: 'cap', ar: 'مكثف على النت للأرضي (مشتبه short)',
+        cat: 'cap', ar: 'مكثف على النت للأرضي (مشتبه short)',
         ref: c.ref, value: c.v || '', other: 'GND',
         coords: coords(bv, c.ref),
         expected: 'مقاومة للأرضي عالية (مش short)', expSrc: 'generic', kind: 'R',
@@ -704,7 +723,7 @@ window.FAULT = (function(){
 
     a.direct.forEach(function(d, i){
       items.push({
-        kind: 'gnd', ar: 'عنصر بين النت والأرضي',
+        cat: 'gnd', ar: 'عنصر بين النت والأرضي',
         ref: d.ref, value: d.v || '', other: d.to,
         coords: coords(bv, d.ref),
         expected: 'مقاومة كبيرة (مش 0)', expSrc: 'generic', kind: 'R',
@@ -715,7 +734,7 @@ window.FAULT = (function(){
 
     a.loads.forEach(function(l, i){
       items.push({
-        kind: 'load', ar: 'حمل على النت (IC)',
+        cat: 'load', ar: 'حمل على النت (IC)',
         ref: l.ref, value: l.v || '', pin: l.pins + ' رجل',
         coords: coords(bv, l.ref),
         expected: '', expSrc: '',
@@ -727,7 +746,7 @@ window.FAULT = (function(){
     var mp = window.BVLib.measurePoint(bv, net);
     if (mp){
       items.push({
-        kind: 'point', ar: 'آخر نقطة قياس معروفة',
+        cat: 'point', ar: 'آخر نقطة قياس معروفة',
         ref: mp.kind === 'testpoint' ? mp.name : mp.ref, pin: mp.pin || '',
         coords: mp.x != null ? ('X ' + mp.x + ' · Y ' + mp.y + ' mm · ' + (mp.side === 'T' ? 'TOP' : 'BOTTOM')) : '',
         expected: '', expSrc: '',
@@ -737,11 +756,11 @@ window.FAULT = (function(){
     }
 
     items.forEach(function(it){
-      var sd = (it.kind === 'point' && /BOTTOM/.test(it.coords || '')) ? 'B' : (it.ref ? sideOf(bv, it.ref) : '');
+      var sd = (it.cat === 'point' && /BOTTOM/.test(it.coords || '')) ? 'B' : (it.ref ? sideOf(bv, it.ref) : '');
       it.side = sd;
       it.disasm = (sd === 'B');
       /* a name match on an enable line is a possibility, not a certainty */
-      if (it.kind === 'enable') it.caveat = 'الـ enable ده مطابق بالاسم — احتمال، مش تأكيد؛ أكّده من دائرة المولد نفسها.';
+      if (it.cat === 'enable') it.caveat = 'الـ enable ده مطابق بالاسم — احتمال، مش تأكيد؛ أكّده من دائرة المولد نفسها.';
     });
     items.sort(function(x, y){
       if (x.disasm !== y.disasm) return x.disasm ? 1 : -1;
