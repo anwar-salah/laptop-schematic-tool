@@ -1,4 +1,9 @@
 /* GENCAD boardview parser + net analysis. Runs fully in the browser. */
+window.hasToken = function(text, token){
+  var t = String(token == null ? '' : token).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (!t) return false;
+  return new RegExp('(^|[^A-Z0-9_])' + t + '(?![A-Z0-9_])', 'i').test(String(text || ''));
+};
 window.BVLib = (function(){
   "use strict";
 
@@ -279,10 +284,7 @@ window.POWER = (function(){
   var SIGNALS = ['PWRBTN#','SLP_S4#','SLP_S3#','SLP_S5#','SLP_SUS#','ALL_SYS_PWRGD','PLTRST#','VR_ON','EC_ON','RSMRST#','SUSC#','SUSB#','PWROK','SYS_PWROK','PCH_PWROK'];
 
   var REG_RE = /(^|_)(EN|ENLDO|EN_LDO|VR_ON|PWR_EN|PWREN|ENABLE|ALWON|RUN_ON|SUS_ON|SUSC|SUSB|EC_ON|FB|SW|BOOT|BST|VCC|VIN|PVCC)(_|#|$)/i;
-  function wordHit(line, word){
-    var w = String(word || '').toUpperCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp('(^|[^A-Z0-9_])' + w + '($|[^A-Z0-9_])').test(String(line).toUpperCase());
-  }
+  function wordHit(line, word){ return window.hasToken(line, word); }
   function isRegulator(ref, c){
     var pins = Object.keys(c.n || {});
     var named = 0;
@@ -640,22 +642,22 @@ window.FAULT = (function(){
     return 'X ' + (c.x*0.0254).toFixed(1) + ' · Y ' + (c.y*0.0254).toFixed(1) + ' mm · ' + (c.l === 'T' ? 'TOP' : 'BOTTOM');
   }
 
-  function findEnable(bv, net){
-    var t = tok(net);
-    if (!t) return null;
-    var out = [];
-    Object.keys(bv.nets || {}).forEach(function(n){
-      if (n === net) return;
-      var u = n.toUpperCase();
-      if (!/(^|[^A-Z0-9_])(EN|ENABLE|EN_LDO|VR_ON|PWREN|SUS_ON|ALWON)([^A-Z0-9_]|$)/.test(u)) return;
-      var nt = tok(n);
-      if (nt.indexOf(t) >= 0 || t.indexOf(nt) >= 0){
-        var nodes = bv.nets[n] || [];
-        out.push({net:n, nodes:nodes.length, ref:(nodes[0]||[''])[0], pin:(nodes[0]||['',''])[1]});
-      }
+  function findEnables(bv, pinNet, net){
+    var found = [];
+    Object.keys(bv.comp || {}).forEach(function(ref){
+      var pins = Object.keys(bv.comp[ref].n || {});
+      if (pins.length < 8) return;
+      var outs = window.BVLib.regulatorOutputs(bv, pinNet, ref);
+      if (outs.indexOf(net) < 0) return;
+      var seen = {};
+      pins.forEach(function(pin){
+        var n = pinNet[ref + '|' + pin];
+        if (!n || n === net || seen[n] || !window.POWER.ENABLE_RE.test(n)) return;
+        seen[n] = 1;
+        found.push({net:n, ref:ref, pin:pin});
+      });
     });
-    out.sort(function(a,b){ return b.nodes - a.nodes; });
-    return out[0] || null;
+    return found;
   }
 
   /* Ranked list of what to re-check on a rail, most likely cause first. */
@@ -678,17 +680,16 @@ window.FAULT = (function(){
       });
     });
 
-    var en = findEnable(bv, net);
-    if (en){
+    findEnables(bv, pinNet, net).forEach(function(en){
       items.push({
         kind: 'enable', ar: 'خط التشغيل (enable) اللي بيشغل مولد النت',
         ref: en.ref, pin: en.pin, other: en.net,
-        coords: en.ref ? coords(bv, en.ref) : '',
-        expected: '', expSrc: '', kind: 'V',
-        why: 'المولد ما بيطلعش جهد قبل ما الـ enable يوصل. لو الخط واقف على 0، العيب قبل النت نفسه.',
+        coords: coords(bv, en.ref),
+        expected: '', expSrc: '', unitKind: 'V',
+        why: 'المولد ما بيطلعش جهد قبل ما الـ enable يوصل. لو الخط ' + en.net + ' واقف على 0، العيب قبل النت نفسه.',
         w: 88
       });
-    }
+    });
 
     a.caps.forEach(function(c, i){
       items.push({
