@@ -33,6 +33,11 @@
   .searchbar{display:flex;gap:10px;flex-wrap:wrap}
   .searchbar input{flex:1 1 300px;padding:13px 15px;border:2px solid var(--line);border-radius:11px;font-size:18px;direction:ltr;text-align:left;font-weight:700;letter-spacing:.4px}
   .searchbar button{background:var(--brand);color:#fff;border:0;padding:13px 26px;border-radius:11px;cursor:pointer;font-size:16px;font-weight:700}
+  .searchbar input{min-width:0}
+  @media (max-width:600px){
+    .searchbar input{flex:1 1 100%;font-size:16px;padding:12px 13px}
+    .searchbar button{flex:1 1 100%;padding:12px 0;font-size:15px}
+  }
   .bar{height:8px;background:#1b232c;border-radius:99px;overflow:hidden;margin-top:10px}
   .bar i{display:block;height:100%;background:var(--brand2);width:0}
   .sum{margin:12px 0 6px;font-size:14px;color:var(--muted)}
@@ -145,7 +150,7 @@
       </div>
     </div>
     <div class="bar" id="barwrap" hidden><i id="bar"></i></div>
-    <div class="status" id="status">حمّل ملف المخطط PDF، وبعده البوردفيو لو موجود. كارت «الخطوة التالية» بيظهر بعد ما تحمّل ملف — من غيره مفيش مراحل تتقاس.</div>
+    <div class="status" id="status">حمّل ملف المخطط PDF، وبعده البوردفيو لو موجود — وبعدها تسجّل قراءاتك من كارت «الخطوة التالية». من غير ملف بتشوف تسلسل عام للمراحل بس (من غير أرقام صفحات ولا نقاط قياس)، والقياس بيتفتح بعد الملف.</div>
   </div>
 
   <div class="card" id="searchcard" hidden>
