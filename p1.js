@@ -557,10 +557,10 @@ window.BVLib = (function(){
            'BVR نصي (BVRAW_FORMAT_1) — مقروء ومتحقق على ملف حقيقي',
            'Landrex BDV (dd:1.3، مشفّر نصيًا) — مقروء ومتحقق على ملف حقيقي',
            'CST ثنائي (قسم CPad) — مقروء ومتحقق على ملف حقيقي'],
-    notRead: ['TestLink (.tvw) — ثنائي بنصوص مشفّرة؛ بنشخّصه وبنقول إنه مش مقروء',
-              'Landrex (.pcb / .bdv) — ثنائي، مش مقروء لسه',
-              'FZ (.fz / .fz2) — ثنائي، مش مقروء لسه',
-              'Allegro (.brd) و .bvr / .cst — ثنائي، مش مقروء لسه',
+    notRead: ['TestLink (.tvw) — بنشخّصه، لكن نصوصه متعمّاة ومش مقروءة',
+              'Landrex XZZPCB (.pcb) — بنشخّصه، ومشفّر DES بمفتاح خاص بكل ملف',
+              'FZ (.fz / .fz2) — مشفّر RC6 + ضغط zlib، ومحتاج مفتاح الملف',
+              'Allegro (.brd ثنائي) و BV (.bv قاعدة بيانات Access) — بنشخّصهم ومش مقروءين',
               'Gerber (.gr كطبقات) — رسومات طبقات، مش بوردفيو']
   };
   function formats(){ return FORMATS; }
@@ -588,6 +588,12 @@ window.BVLib = (function(){
     if (head.indexOf('dd:1.3?,r?-=bb') >= 0) return {kind:'Landrex BDV (مشفّر نصيًا)', text:''};
     if (head.indexOf('Standard Jet DB') >= 0) return {kind:'BV (قاعدة بيانات Jet/Access، ثنائي)', text:''};
     if (head.indexOf('CDevice') >= 0) return {kind:'CST (ثنائي)', text:''};
+    /* Landrex XZZPCB: first 6 bytes XOR the byte at 0x10 give the tag "XZZPCB" */
+    if (bytes.length > 0x11){
+      var xk = bytes[0x10], tag = '';
+      for (var xi = 0; xi < 6; xi++) tag += String.fromCharCode(bytes[xi] ^ xk);
+      if (tag === 'XZZPCB') return {kind:'Landrex XZZPCB (.pcb، مشفّر DES)', text:''};
+    }
     if (bytes[0] === 0x04 && bytes[1] === 0x15 && bytes[2] === 0x13) return {kind:'Allegro (.brd ثنائي)', text:''};
     if (bytes[0] === 0x13 && bytes[1] === 0x4F) return {kind:'TestLink (.tvw، ثنائي)', text:''};
     var printable = 0, n = Math.min(bytes.length, 4096);
