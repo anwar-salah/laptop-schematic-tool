@@ -90,14 +90,41 @@
 
   // ---------------- boardview ----------------
   async function loadBv(file){
-    var text = await file.text();
-    var kind = window.BVLib.identify(text);
+    var buf = await file.arrayBuffer();
+    var bytes = new Uint8Array(buf);
+    var det = window.BVLib.identifyBytes(bytes);
+    var kind = det.kind;
+    var text = det.text || '';
+    if (kind === 'BRDOUT / Great Guo (نص)'){
+      try {
+        S.bv = window.BVGG.parse(text);
+        S.bvName = file.name;
+        S.pinNet = window.BVLib.pinNetIndex(S.bv);
+        $('bvName').textContent = file.name + ' — ' + kind;
+        setStatus('اتقرأ بصيغة ' + esc(kind) + ': ' + S.bv.count.comps + ' مكوّن · ' + S.bv.count.nets + ' نت · ' + S.bv.count.pins + ' رجل'
+          + (S.bv.tp && S.bv.tp.length ? (' · ' + S.bv.tp.length + ' نقطة قياس') : '')
+          + '. ' + esc(S.bv.unitNote || ''));
+        refreshStatus(); $('searchcard').hidden = false; renderChips(); renderAiCard(); renderPowerCard();
+        if ($('q').value.trim()) doSearch();
+        stateLine('البوردفيو اتقرأ بصيغة ' + kind + '.');
+        return;
+      } catch(e){
+        setStatus('الصيغة ' + esc(kind) + ' اتشخّصت، بس القراءة فشلت: ' + esc(e.message) + ' — اشتغل من المخطط PDF، أو حوّل الملف لـ GENCAD.');
+        $('bvName').textContent = file.name + ' — ' + kind + ' (فشل)';
+        var q1 = $('q'); if (q1){ q1.focus(); if (q1.select) q1.select(); }
+        return;
+      }
+    }
     if (kind !== 'GENCAD'){
       $('bvName').textContent = file.name + ' — ' + kind;
       var fm = window.BVLib.formats();
-      setStatus('الملف ده مش من الصيغ اللي الأداة بتقراها (' + esc(kind) + ')، فمفيش رسم بورد ولا نقاط قياس منه. '
-        + 'بنقرا: ' + esc(fm.read.join('، ')) + '. مش بنقرا: ' + esc(fm.notRead.join(' — ')) + '. '
-        + 'الشغل هيكمل من المخطط PDF — ابحث بالنت أو برقم المكوّن من خانة البحث.');
+      var why = (kind === 'TestLink (.tvw، ثنائي)')
+        ? 'الملف TestLink ثنائي ونصوصه مشفّرة، والقارئ بتاعه لسه مش مبني هنا.'
+        : (kind === 'ZIP مضغوط' ? 'ده أرشيف مضغوط — فك الضغط الأول وبعدين حمّل الملف اللي جواه.'
+        : (kind === 'ثنائي غير معروف' ? 'الملف ثنائي ومفيش فيه علامة صيغة معروفة (GENCAD أو BRDOUT).'
+        : 'اتشخّص كنص، بس مش GENCAD ولا BRDOUT.'));
+      setStatus('الصيغة اللي اتشخّصت: ' + esc(kind) + '. ' + why + ' بنقرا: ' + esc(fm.read.join('، ')) + '. مش بنقرا: '
+        + esc(fm.notRead.join(' — ')) + '. الشغل هيكمل من المخطط PDF — ابحث بالنت أو برقم المكوّن من خانة البحث.');
       var qq = $('q');
       if (qq){ qq.focus(); if (qq.select) qq.select(); }
       return;
@@ -1642,7 +1669,7 @@
         expected:(r.lo + '–' + r.hi + ' V'), expSrc:(r.rangeSrc === 'file' ? 'file' : 'generic'), kind:'V',
         part:'', suspects:(S.bv && r.net) ? window.FAULT.rank(S.bv, S.pinNet, r.net).slice(0,6).map(function(x){ return x.ref; }).join(',') : ''
       }, function(pt){
-        verdict();
+        paintVerdict();
         if (pt && pt.state === 'missing'){
           S.stuck = key; S.stuckNet = r.net || ''; S.stuckStage = r.stage.ar;
           S.stuckSuspects = (S.bv && r.net) ? window.FAULT.rank(S.bv, S.pinNet, r.net).slice(0, 5).map(function(x){ return x.ref; }) : [];
@@ -1662,7 +1689,7 @@
       window.MEAS.items().forEach(function(it){ if ((it.net || '') === (r.net || '') && it.step === r.stage.key) saved = it; });
       if (saved && saved.value) inp.value = saved.value;
       inp.addEventListener('focus', function(){ if (window.BOARD) window.BOARD.setLastInput(inp); });
-      inp.addEventListener('input', function(){ r.reading = inp.value; verdict(); });
+      inp.addEventListener('input', function(){ r.reading = inp.value; paintVerdict(); });
       inp.addEventListener('change', function(){
         var v = parseFloat(inp.value.replace(',', '.'));
         if (isNaN(v)) return;
@@ -1671,7 +1698,7 @@
         var k2 = pKey(r.net, '', r.stage.key, r.stage.ar);
         window.MEAS.setValue(k2, inp.value);
         window.MEAS.render();
-        verdict();
+        paintVerdict();
         if (window.__updateStuck) window.__updateStuck();
       });
       tdRead.appendChild(inp);
@@ -1756,7 +1783,7 @@
         }
         tdVerdict.appendChild(stuckBtn);
       }
-      verdict();
+      paintVerdict();
       tr.appendChild(tdVerdict);
       tbody.appendChild(tr);
       tbody.appendChild(trD);
