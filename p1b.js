@@ -602,6 +602,8 @@ window.BOARD = (function(){
   function getView(){ return {zoom:view.zoom, ox:view.ox, oy:view.oy}; }
   var lastInput = null;
   var markers = [];
+  var hoverRef = '';
+  function setHover(ref){ hoverRef = ref || ''; }
   function setMarkers(list){ markers = (list || []).filter(function(m){ return m && m.x != null; }); }
   function getMarkers(){ return markers; }
 
@@ -726,6 +728,16 @@ window.BOARD = (function(){
       ctx.restore();
     });
 
+    if (hoverRef && bv.comp[hoverRef] && bv.comp[hoverRef].x != null){
+      var hv = bv.comp[hoverRef];
+      ctx.save();
+      ctx.strokeStyle = '#9fc7e8'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(px(hv.x), py(hv.y), 11, 0, 6.284); ctx.stroke();
+      ctx.fillStyle = '#9fc7e8'; ctx.font = '11px Consolas, monospace'; ctx.textAlign = 'left';
+      ctx.fillText(hoverRef, px(hv.x) + 14, py(hv.y) - 10);
+      ctx.restore();
+    }
+
     if (hi && bv.comp[hi] && bv.comp[hi].x != null){
       var c = bv.comp[hi], x = px(c.x), y = py(c.y);
       ctx.fillStyle = '#f8b400';
@@ -845,7 +857,7 @@ window.BOARD = (function(){
   function setLastInput(inp){ lastInput = inp; }
   function getLastInput(){ return lastInput; }
 
-  return {draw:draw, setMarkers:setMarkers, focusOn:focusOn, getMarkers:getMarkers, nearest:nearest, zoomBy:zoomBy, zoomAt:zoomAt, pan:pan, reset:reset, setView:setView, getView:getView, bbox:bbox, saveFp:saveFp, refsFor:refsFor, compareToNearest:compareToNearest,
+  return {draw:draw, setMarkers:setMarkers, setHover:setHover, focusOn:focusOn, getMarkers:getMarkers, nearest:nearest, zoomBy:zoomBy, zoomAt:zoomAt, pan:pan, reset:reset, setView:setView, getView:getView, bbox:bbox, saveFp:saveFp, refsFor:refsFor, compareToNearest:compareToNearest,
           listen:listen, stopListen:stopListen, speechOk:speechOk, setLastInput:setLastInput, getLastInput:getLastInput,
           toNumber:toNumber, mm:mm};
 })();
