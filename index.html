@@ -878,7 +878,19 @@ window.AI = (function(){
   "use strict";
   var S = {pages:[], pdfName:'', lines:[], bv:null, bvName:'', pinNet:{}};
   var $ = function(id){ return document.getElementById(id); };
-  pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
+  function waitPdfjs(){
+    return new Promise(function(res, rej){
+      var n = 0;
+      (function tick(){
+        if (window.pdfjsLib){
+          try { pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js'; } catch(e){}
+          return res();
+        }
+        if (++n > 300) return rej(new Error('محرك PDF مش محمّل. افتح الصفحة وأنت متصل بالإنترنت، أو استخدم النسخة الأوفلاين.'));
+        setTimeout(tick, 100);
+      })();
+    });
+  }
 
   function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
   function rxEsc(s){ return String(s).replace(/[.*+?^${}()|[\]\\]/g,'\\$&'); }
@@ -901,6 +913,7 @@ window.AI = (function(){
     $('barwrap').hidden = false;
     setStatus('جاري قراءة ' + esc(file.name) + ' …');
     var buf = await file.arrayBuffer();
+    try { await waitPdfjs(); } catch(e){ setStatus('<b style="color:#b3261e">' + esc(e.message) + '</b>'); $('barwrap').hidden = true; return; }
     var pdf = await pdfjsLib.getDocument({data:buf, isEvalSupported:false}).promise;
     var pages = [];
     for (var i=1;i<=pdf.numPages;i++){
