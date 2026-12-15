@@ -1865,9 +1865,60 @@ window.AI = (function(){
     provSel.style.cssText = inpCss();
     var baseIn = el('input'); baseIn.value = c.baseUrl || ''; baseIn.placeholder = 'https://...'; baseIn.style.cssText = inpCss() + 'direction:ltr;text-align:left';
     var keyIn = el('input'); keyIn.type = 'password'; keyIn.value = c.key || ''; keyIn.placeholder = 'API key'; keyIn.style.cssText = inpCss() + 'direction:ltr;text-align:left';
-    var modelIn = el('input'); modelIn.value = c.model || ''; modelIn.placeholder = 'اسم الموديل'; modelIn.style.cssText = inpCss() + 'direction:ltr;text-align:left';
-    field('الاسم', nameIn); field('المزوّد', provSel); field('عنوان الـ API (base URL)', baseIn); field('المفتاح', keyIn); field('الموديل', modelIn);
+    var modelWrap = el('div');
+    modelWrap.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+    var modelNote = el('div','muted');
+    var modelSel = document.createElement('select');
+    modelSel.id = 'aiModelSel';
+    modelSel.style.cssText = inpCss() + 'direction:ltr;text-align:left';
+    var modelIn = el('input');
+    modelIn.id = 'aiModelFree';
+    modelIn.value = c.model || '';
+    modelIn.placeholder = 'أو اكتب اسم موديل مش في القائمة';
+    modelIn.style.cssText = inpCss() + 'direction:ltr;text-align:left';
+    modelSel.addEventListener('change', function(){ if (modelSel.value) modelIn.value = modelSel.value; });
+    modelWrap.appendChild(modelNote); modelWrap.appendChild(modelSel); modelWrap.appendChild(modelIn);
+    field('الاسم', nameIn); field('المزوّد', provSel); field('عنوان الـ API (base URL)', baseIn); field('المفتاح', keyIn); field('الموديل', modelWrap);
     host.appendChild(grid);
+
+    /* model list: needed-first message without a key, auto-load with one */
+    var saved = window.AI.active();
+    function fillModels(ms, cc){
+      modelSel.innerHTML = '';
+      ms.forEach(function(m){
+        var o = document.createElement('option');
+        o.value = m; o.textContent = m + (/flash-lite|lite|mini|small/i.test(m) ? '  (رخيص/سريع)' : '');
+        if (cc && m === cc.model) o.selected = true;
+        modelSel.appendChild(o);
+      });
+      modelSel.hidden = false;
+      modelNote.textContent = 'الموديلات المتاحة (' + ms.length + ') — اختر واحد، أو اكتب اسم تحت لو مش موجود.';
+      if (cc && cc.model && ms.indexOf(cc.model) < 0){ modelIn.value = cc.model; }
+    }
+    async function loadModels(auto){
+      var cc = window.AI.active();
+      if (!cc || !cc.key){
+        modelSel.hidden = true;
+        modelNote.textContent = 'محتاج مفتاح الأول: الصق المفتاح في خانة «المفتاح» فوق، اضغط «حفظ الاتصال»، وبعدها قائمة الموديلات بتتحمّل لوحدها من المزوّد.';
+        return;
+      }
+      if (window.MODEL_CACHE && window.MODEL_CACHE[cc.id + '|' + cc.provider + '|' + cc.baseUrl]){
+        fillModels(window.MODEL_CACHE[cc.id + '|' + cc.provider + '|' + cc.baseUrl], cc);
+        return;
+      }
+      modelNote.textContent = 'بجيب الموديلات المتاحة من ' + cc.provider + '…';
+      try {
+        var ms = await window.AI.listModels();
+        if (!ms.length){ modelSel.hidden = true; modelNote.textContent = 'المزوّد رجّع قائمة فاضية — اكتب اسم الموديل بنفسك تحت.'; return; }
+        window.MODEL_CACHE = window.MODEL_CACHE || {};
+        window.MODEL_CACHE[cc.id + '|' + cc.provider + '|' + cc.baseUrl] = ms;
+        fillModels(ms, cc);
+      } catch(e){
+        modelSel.hidden = true;
+        modelNote.textContent = window.AI.errText(e);
+      }
+    }
+    loadModels(!c.key ? false : true);
     if (!baseIn.value) baseIn.value = (provSel.value === 'gemini') ? window.AI.GEMINI_BASE : 'https://api.openai.com/v1';
     provSel.addEventListener('change', function(){
       if (provSel.value === 'gemini' && baseIn.value.indexOf('googleapis') < 0) baseIn.value = window.AI.GEMINI_BASE;
@@ -1878,21 +1929,15 @@ window.AI = (function(){
     r2.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px';
     r2.appendChild(btn('حفظ الاتصال', true, function(){
       var conn = {id:c.id, label:(nameIn.value.trim() || 'اتصال'), provider:provSel.value,
-                  baseUrl:baseIn.value.trim(), key:keyIn.value.trim(), model:modelIn.value.trim()};
+                  baseUrl:baseIn.value.trim(), key:keyIn.value.trim(), model:(modelIn.value.trim() || modelSel.value || '')};
       window.AI.saveConn(conn);
       setAiOut('تم حفظ الاتصال «' + conn.label + '» — ' + conn.provider + ' / ' + (conn.model || 'بدون موديل') + '.');
       renderAiCard();
     }));
-    r2.appendChild(btn('تحقق من الموديلات المتاحة', false, async function(){
-      setAiOut('بجيب الموديلات المتاحة من المزوّد…');
-      try {
-        var ms = await window.AI.listModels();
-        if (!ms.length){ setAiOut('المزوّد رجّع قائمة فاضية.'); return; }
-        var pick = ms.filter(function(m){ return /flash-lite|lite|mini|small/i.test(m); })[0] || ms[0];
-        modelIn.value = pick;
-        setAiOut('الموديلات المتاحة (' + ms.length + '): ' + ms.slice(0,25).join(', ')
-          + '\nاقتراح: ' + pick + ' — اتحط في خانة الموديل، اضغط «حفظ الاتصال». (طلبات النهاردة: ' + window.AI.callsToday() + ')');
-      } catch(e){ setAiOut(window.AI.errText(e)); }
+    r2.appendChild(btn('تحديث قائمة الموديلات', false, async function(){
+      window.MODEL_CACHE = {};
+      await loadModels(true);
+      setAiOut(modelNote.textContent + ' (طلبات النهاردة: ' + window.AI.callsToday() + ')');
     }));
     if (list.length > 1){
       r2.appendChild(btn('حذف الاتصال', false, function(){
