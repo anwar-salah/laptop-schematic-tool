@@ -1061,7 +1061,23 @@ window.AI = (function(){
       + 'Set confidence to "high" only for generic sequencing rules that apply to nearly every board; use "low" for anything specific to this model you are unsure of.';
   }
 
-  function buildFaultPrompt(kind, ctx){
+  /* the fields each button is allowed to send — enforced here too, so an older
+     caller that hands over more fields cannot leak them */
+  var FAULT_FIELDS = {
+    rank:    ['net','suspects','reading'],
+    explain: ['net','reading','expected'],
+    next:    ['net','reading','stage']
+  };
+  function allowedFaultCtx(kind, ctx){
+    var allow = FAULT_FIELDS[kind];
+    if (!allow) return {};
+    var out = {};
+    allow.forEach(function(k){ if (ctx && k in ctx) out[k] = ctx[k]; });
+    return out;
+  }
+
+  function buildFaultPrompt(kind, rawCtx){
+    var ctx = allowedFaultCtx(kind, rawCtx);
     var head = 'You are helping a laptop board-repair technician. Ground every answer in the material below. '
       + 'If something is not in the material, say it is not in the file instead of inventing it.\n\n';
     /* only the fields the caller actually put in ctx — nothing else is sent */
