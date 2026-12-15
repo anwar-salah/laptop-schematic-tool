@@ -1109,8 +1109,18 @@ window.MEAS = (function(){
     if ((b = document.getElementById('mpExportTxt'))) b.addEventListener('click', exportTxt);
     if ((b = document.getElementById('mpExportCsv'))) b.addEventListener('click', exportCsv);
     if ((b = document.getElementById('mpClear'))) b.addEventListener('click', clearAll);
+    var panel = document.getElementById('mpanel');
+    function saveCollapsed(on){ try { localStorage.setItem('schematic_mpanel_collapsed_v1', on ? '1' : '0'); } catch(e){} }
+    if (panel){
+      var pref = null;
+      try { pref = localStorage.getItem('schematic_mpanel_collapsed_v1'); } catch(e){}
+      /* على الموبايل تبدأ مقفولة — وفيها زرار يفتحها والقراءات زي ما هي */
+      var startCollapsed = (pref === null) ? (window.innerWidth <= 900) : (pref === '1');
+      if (startCollapsed) panel.classList.add('collapsed');
+    }
     if ((b = document.getElementById('mpToggle'))) b.addEventListener('click', function(){
-      document.getElementById('mpanel').classList.toggle('collapsed');
+      var on = panel.classList.toggle('collapsed');
+      saveCollapsed(on);
     });
   });
 
