@@ -1417,6 +1417,7 @@ window.AI = (function(){
       td.innerHTML = '<span class="mpBadge ' + (conf === 'high' ? 'ok' : '') + '">' + esc(conf === 'high' ? 'عالية' : (conf === 'low' ? 'ضعيفة' : (conf || 'غير مذكورة'))) + '</span>';
       tr.appendChild(td);
       tr.appendChild(el('td','muted', r.failures || '—'));
+      tbody.appendChild(tr);
     });
     tb.appendChild(tbody);
     box.appendChild(tb);
