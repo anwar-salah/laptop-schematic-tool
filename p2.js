@@ -738,6 +738,10 @@
     host.appendChild(h);
     host.appendChild(el('div','muted','اكتب موديل البورد واضغط الزر. اللي يرجع من الموديل بيتحط في قسم لوحده تحت، ومكتوب عليه إنه غير مؤكد، ومش بيتخلط مع أي حاجة من ملف.'));
 
+    renderModelSection(host);
+  }
+
+  function renderModelSection(host){
     var row = el('div');
     row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center';
     var inp = el('input');
@@ -746,18 +750,121 @@
     inp.style.cssText = 'flex:1 1 280px;padding:9px 11px;border:1px solid var(--line);border-radius:8px;direction:ltr;text-align:left';
     var b = el('button', null, 'اقترح من معرفة الموديل');
     b.style.cssText = 'padding:9px 16px;border-radius:8px;border:0;background:var(--brand);color:#fff;cursor:pointer;font-weight:600;font-size:13.5px';
-    b.addEventListener('click', function(){
-      var m = inp.value.trim();
-      if (!m){ setAiOut('اكتب موديل البورد الأول.'); return; }
-      runAi('modelonly', m);
-    });
-    inp.addEventListener('keydown', function(e){ if (e.key === 'Enter' && inp.value.trim()) runAi('modelonly', inp.value.trim()); });
+    b.addEventListener('click', function(){ modelSubmit(inp.value.trim()); });
+    inp.addEventListener('keydown', function(e){ if (e.key === 'Enter'){ e.preventDefault(); modelSubmit(inp.value.trim()); } });
     row.appendChild(inp); row.appendChild(b);
     host.appendChild(row);
 
     var box = el('div');
     box.id = 'modelOnlyBox';
     host.appendChild(box);
+  }
+
+  /* التسلسل العام — موجود دايمًا، مش محتاج موديل ولا مفتاح */
+  function renderGenericSequence(box, title){
+    var wrap = el('div');
+    wrap.style.cssText = 'margin-top:10px';
+    wrap.appendChild(el('div', null, title || 'التسلسل العام لأجهزة اللابتوب (من غير بيانات موديل)'));
+    var tb = el('table');
+    tb.innerHTML = '<thead><tr><th>#</th><th>المرحلة</th><th>النت المتوقع</th><th>المفروض</th><th>لو فشلت</th></tr></thead>';
+    var tbody = el('tbody');
+    STAGES.forEach(function(st, i){
+      var tr = el('tr');
+      tr.appendChild(el('td', null, String(i + 1)));
+      tr.appendChild(el('td', null, st.ar));
+      tr.appendChild(el('td','mono', st.net.source.replace(/[\/^$]/g, '').replace(/\(\?:.*?\)/g, '').slice(0, 40)));
+      tr.appendChild(el('td','mono', st.lo + '–' + st.hi + ' V'));
+      tr.appendChild(el('td','muted', st.gen));
+      tbody.appendChild(tr);
+    });
+    tb.appendChild(tbody);
+    wrap.appendChild(tb);
+    box.appendChild(wrap);
+    return wrap;
+  }
+
+  async function modelSubmit(m){
+    var box = $('modelOnlyBox');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!m){
+      box.appendChild(el('div','muted','اكتب موديل البورد الأول، أو شوف التسلسل العام تحت.'));
+      renderGenericSequence(box);
+      stateLine('مفيش موديل مكتوب — عرضت التسلسل العام.');
+      return;
+    }
+    var looks = /[A-Z]{2,4}[- ]?[A-Z0-9]{3,}/i.test(m) || /\d{3,}/.test(m);
+    var head = el('div');
+    head.style.cssText = 'margin-top:10px;border:1px solid #2a4a63;background:#0f2030;border-radius:9px;padding:8px 10px;font-size:13px';
+    head.appendChild(el('b', null, 'الموديل اللي كتبته: ' + m));
+    head.appendChild(el('div','muted', looks ? 'شكله رقم بورد — هجرب أشوف عنده حاجة.' : 'مش شكله رقم بورد معروف (زي LA-G891P أو NM-C101) — هعرض التسلسل العام.'));
+    box.appendChild(head);
+    stateLine('بجرّب الموديل: ' + m);
+    renderGenericSequence(box, 'التسلسل العام — متاح على طول');
+    if (!window.AI || !window.AI.hasKey()){
+      var noKey = el('div');
+      noKey.style.cssText = 'margin-top:10px;border:1px solid #6b5320;background:#1d1a10;border-radius:9px;padding:8px 10px;font-size:13px;color:#e8d9b5';
+      noKey.textContent = 'مفيش اتصال موديل مضبوط (مفتاح من الإعدادات)، فمفيش اقتراح خاص بالموديل ده. اللي فوق هو التسلسل العام، وشغال من غير إنترنت.';
+      box.appendChild(noKey);
+      stateLine('عرضت التسلسل العام — مفيش مفتاح موديل.');
+      return;
+    }
+    var wait = el('div','muted','بسأل الموديل عن ' + m + '…');
+    wait.style.marginTop = '10px';
+    box.appendChild(wait);
+    try {
+      var text = await window.AI.call(window.AI.buildModelPrompt(m));
+      wait.remove();
+      var rows = null;
+      try { var mm = text.match(/\[[\s\S]*\]/); if (mm) rows = JSON.parse(mm[0]); } catch(e){ rows = null; }
+      if (rows && rows.length){
+        var t2 = el('div');
+        t2.style.cssText = 'margin-top:10px;font-weight:700';
+        t2.textContent = 'اقتراح الموديل لـ ' + m + ' — غير مؤكد، مش من ملف:';
+        box.appendChild(t2);
+        var w2 = el('div');
+        box.appendChild(w2);
+        var keep = $('modelOnlyBox');
+        renderModelRowsInto(w2, rows, text);
+        stateLine('الموديل رجّع ' + rows.length + ' صف لـ ' + m + ' — فوق التسلسل العام.');
+      } else {
+        var raw = el('div','aiOut','ردّ الموديل (مش جدول مفهوم) — فوق التسلسل العام:\n\n' + text);
+        raw.style.marginTop = '10px';
+        box.appendChild(raw);
+        stateLine('الموديل ردّ نص مش جدول — عرضته فوق التسلسل العام.');
+      }
+    } catch(e){
+      wait.remove();
+      var er = el('div');
+      er.style.cssText = 'margin-top:10px;border:1px solid #6d2f2c;background:#22100f;border-radius:9px;padding:8px 10px;font-size:13px;color:#f87171';
+      er.textContent = 'سؤال الموديل فشل: ' + window.AI.errText(e) + ' — اللي فوق هو التسلسل العام، وشغال.';
+      box.appendChild(er);
+      stateLine('سؤال الموديل فشل — التسلسل العام معروض.');
+    }
+  }
+
+  function renderModelRowsInto(host, rows, rawText){
+    if (!rows || !rows.length){ host.appendChild(el('div','aiOut', rawText || '')); return; }
+    var tb = el('table');
+    tb.innerHTML = '<thead><tr><th>#</th><th>المرحلة</th><th>النت</th><th>المتوقع</th><th>مكان القياس</th><th>الثقة</th><th>لو فشلت</th></tr></thead>';
+    var tbody = el('tbody');
+    rows.forEach(function(r, i){
+      var tr = el('tr');
+      tr.appendChild(el('td', null, String(r.stage || (i+1))));
+      tr.appendChild(el('td', null, (r.stageName || r.rail || '—')));
+      tr.appendChild(el('td','mono', r.net || '—'));
+      tr.appendChild(el('td','mono', r.expected || '—'));
+      var mp = [r.ref, r.pin].filter(function(x){ return x && String(x).toUpperCase() !== 'UNKNOWN'; }).join(':');
+      tr.appendChild(el('td','mono', mp || r.measure || '—'));
+      var conf = String(r.confidence || '').toLowerCase();
+      var td = el('td');
+      td.innerHTML = '<span class="mpBadge ' + (conf === 'high' ? 'ok' : '') + '">' + esc(conf === 'high' ? 'عالية' : (conf === 'low' ? 'ضعيفة' : (conf || 'غير مذكورة'))) + '</span>';
+      tr.appendChild(td);
+      tr.appendChild(el('td','muted', r.failures || '—'));
+      tbody.appendChild(tr);
+    });
+    tb.appendChild(tbody);
+    host.appendChild(tb);
   }
 
   function renderModelOnlyRows(rows, rawText){
@@ -1438,6 +1545,14 @@
     var built = buildStages();
     var rows = built.rows;
     S.__rows = rows;
+    var mdet = el('details');
+    mdet.style.marginTop = '12px';
+    mdet.appendChild(el('summary', null, 'تسلسل من معرفة الموديل (اختياري — لو الملف ناقص)'));
+    var mhost = el('div');
+    mdet.appendChild(mhost);
+    host.appendChild(mdet);
+    try { renderModelSection(mhost); } catch(e){}
+
     var flowHost = el('div');
     flowHost.id = 'powerflow';
     host.appendChild(flowHost);
