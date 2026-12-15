@@ -360,6 +360,27 @@ window.BOARD = (function(){
   "use strict";
   var FP = 'schematic_fingerprints_v1';
   var view = {zoom:1, ox:0, oy:0, bv:null, hi:'', cb:null};
+  function setView(z, ox, oy){
+    if (z != null) view.zoom = Math.min(10, Math.max(0.4, z));
+    if (ox != null) view.ox = ox;
+    if (oy != null) view.oy = oy;
+  }
+  function zoomBy(f){ setView(view.zoom * f, view.ox, view.oy); return view.zoom; }
+  function zoomAt(f, cx, cy, canvas){
+    var z0 = view.zoom;
+    setView(z0 * f, view.ox, view.oy);
+    if (canvas && canvas._px){
+      // keep the point under the cursor fixed
+      var s0 = canvas._s || 1, s1 = s0 * (view.zoom / z0);
+      var k = (view.zoom / z0);
+      view.ox = cx - (cx - view.ox) * k;
+      view.oy = cy - (cy - view.oy) * k;
+    }
+    return view.zoom;
+  }
+  function pan(dx, dy){ view.ox += dx; view.oy += dy; }
+  function reset(){ view.zoom = 1; view.ox = 0; view.oy = 0; }
+  function getView(){ return {zoom:view.zoom, ox:view.ox, oy:view.oy}; }
   var lastInput = null;
 
   function el(t, c, x){ var d = document.createElement(t); if (c) d.className = c; if (x != null) d.textContent = x; return d; }
@@ -518,7 +539,7 @@ window.BOARD = (function(){
   function setLastInput(inp){ lastInput = inp; }
   function getLastInput(){ return lastInput; }
 
-  return {draw:draw, nearest:nearest, bbox:bbox, saveFp:saveFp, refsFor:refsFor, compareToNearest:compareToNearest,
+  return {draw:draw, nearest:nearest, zoomBy:zoomBy, zoomAt:zoomAt, pan:pan, reset:reset, setView:setView, getView:getView, bbox:bbox, saveFp:saveFp, refsFor:refsFor, compareToNearest:compareToNearest,
           listen:listen, stopListen:stopListen, speechOk:speechOk, setLastInput:setLastInput, getLastInput:getLastInput,
           toNumber:toNumber, mm:mm};
 })();
