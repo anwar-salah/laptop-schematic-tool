@@ -1,3 +1,125 @@
+/* BRDOUT / Great Guo text boardview parser (files that start with a vendor line then "BRDOUT:").
+   Units are not declared in the file; one unit is one mil here, which matches the pin pitch seen in real files. */
+window.BVGG = (function(){
+  "use strict";
+
+  function detect(text){
+    if (!text) return false;
+    var head = text.slice(0, 400);
+    return head.indexOf('BRDOUT:') >= 0 && text.indexOf('PARTS:') >= 0 && text.indexOf('PINS:') >= 0;
+  }
+
+  function cleanNet(s){
+    return String(s || '').replace(/^\d+%/, '').trim();
+  }
+
+  function parse(text){
+    var lines = text.split(/\r?\n/);
+    var nets = {}, comps = {}, tp = [];
+    var netsByIdx = {}, netOrder = [];
+    var i = 0, n = lines.length;
+
+    /* sections are introduced by "NAME: count" headers */
+    var idx = {};
+    for (var k = 0; k < n; k++){
+      var m = /^([A-Z]{2,8}):\s*(\d+)?/.exec(lines[k]);
+      if (m) idx[m[1]] = {line:k, count: m[2] ? parseInt(m[2], 10) : 0};
+    }
+    if (!idx.NETS || !idx.PARTS || !idx.PINS) throw new Error('ملف BRDOUT ناقص: لازم NETS و PARTS و PINS.');
+
+    /* NETS: idx name */
+    var netIdxList = [];
+    for (i = idx.NETS.line + 1; i < n; i++){
+      if (i === (idx.PARTS ? idx.PARTS.line : n)) break;
+      var ln = lines[i].trim();
+      if (!ln) continue;
+      var mm = /^(\d+)\s+(.+)$/.exec(ln);
+      if (!mm) continue;
+      var nm = cleanNet(mm[2]);
+      netsByIdx[parseInt(mm[1], 10)] = nm;
+      netIdxList.push(parseInt(mm[1], 10));
+    }
+
+    /* PARTS: 1%REF x1 y1 x2 y2 startPinIdx side */
+    var parts = [];
+    for (i = idx.PARTS.line + 1; i < n; i++){
+      if (idx.PINS && i === idx.PINS.line) break;
+      var p = lines[i].trim();
+      if (!p) continue;
+      var f = p.split(/\s+/);
+      if (f.length < 7) continue;
+      parts.push({
+        ref: cleanNet(f[0]).replace(/^\d+%/, ''),
+        x1: parseFloat(f[1]), y1: parseFloat(f[2]),
+        x2: parseFloat(f[3]), y2: parseFloat(f[4]),
+        start: parseInt(f[5], 10), side: f[6]
+      });
+    }
+
+    /* PINS: x y netIdx side, consecutive per part */
+    var pins = [];
+    for (i = idx.PINS.line + 1; i < n; i++){
+      if ((idx.NAILS && i === idx.NAILS.line)) break;
+      var s = lines[i].trim();
+      if (!s) continue;
+      var g = s.split(/\s+/);
+      if (g.length < 3) continue;
+      pins.push({x: parseFloat(g[0]), y: parseFloat(g[1]), net: parseInt(g[2], 10), side: g[3]});
+    }
+
+    /* NAILS: idx x y netIdx side  (test points) */
+    if (idx.NAILS){
+      for (i = idx.NAILS.line + 1; i < n; i++){
+        var t = lines[i].trim();
+        if (!t) continue;
+        var h = t.split(/\s+/);
+        if (h.length < 4) continue;
+        var netName = netsByIdx[parseInt(h[3], 10)];
+        if (!netName) continue;
+        tp.push({n: netName, x: parseFloat(h[1]), y: parseFloat(h[2]), l: (h[4] === '2' ? 'B' : 'T')});
+      }
+    }
+
+    /* assemble components and nets */
+    var pinCount = 0;
+    parts.forEach(function(pt, pi){
+      var next = (pi + 1 < parts.length) ? parts[pi + 1].start : pins.length;
+      var start = isNaN(pt.start) ? 0 : pt.start;
+      var own = pins.slice(start, next);
+      var ref = pt.ref || ('P' + pi);
+      var c = comps[ref] || {x:0, y:0, l:'T', r:0, shape:'', v:'', p:'', m:'', n:{}};
+      c.x = (pt.x1 + pt.x2) / 2;
+      c.y = (pt.y1 + pt.y2) / 2;
+      c.l = (pt.side === '2') ? 'B' : 'T';
+      own.forEach(function(pn, j){
+        var pinNo = String(j + 1);
+        if (!isNaN(pn.x) && !isNaN(pn.y)) c.n[pinNo] = [pn.x, pn.y];
+        var netName = netsByIdx[pn.net];
+        if (netName){
+          if (!nets[netName]) nets[netName] = [];
+          nets[netName].push([ref, pinNo]);
+          pinCount++;
+        }
+      });
+      comps[ref] = c;
+    });
+
+    var withCoords = 0;
+    Object.keys(comps).forEach(function(r){ if (comps[r].x || comps[r].y) withCoords++; });
+
+    return {
+      comp: comps, nets: nets, tp: tp,
+      count: {comps: Object.keys(comps).length, nets: Object.keys(nets).length, pins: pinCount},
+      hasCoords: withCoords > 0,
+      units: 'mil',
+      unitNote: 'الملف مش مكتوب فيه وحدة القياس؛ افترضنا 1 = 1 mil لأن مسافات الرجلين بتطلع مضبوطة كده. الرسم والترتيب مضبوطين، وأرقام mm تقريبية.',
+      format: 'BRDOUT / Great Guo (نص)'
+    };
+  }
+
+  return {detect:detect, parse:parse};
+})();
+
 /* GENCAD boardview parser + net analysis. Runs fully in the browser. */
 window.hasToken = function(text, token){
   var t = String(token == null ? '' : token).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -136,12 +258,37 @@ window.BVLib = (function(){
 
   // identify a non-GENCAD boardview so we can say honestly what it is
   var FORMATS = {
-    read: ['GENCAD نصي (.cad، .txt) — ده اللي بنقراه'],
-    notRead: ['.tvw (Tebo/boardview) — ملف ثنائي محتاج مواصفة مش معانا',
-              '.brd / .bv / .pcb (BV/Boardview) — ثنائي كمان',
-              '.gr / Gerber — رسومات طبقات، مش بوردفيو']
+    read: ['GENCAD نصي (.cad، .txt) — مقروء ومتحقق على ملفات حقيقية',
+           'BRDOUT / Great Guo نصي (.GR وغيرها) — مقروء ومتحقق على ملفات حقيقية'],
+    notRead: ['TestLink (.tvw) — ثنائي بنصوص مشفّرة؛ بنشخّصه وبنقول إنه مش مقروء',
+              'Landrex (.pcb / .bdv) — ثنائي، مش مقروء لسه',
+              'FZ (.fz / .fz2) — ثنائي، مش مقروء لسه',
+              'Allegro (.brd) و .bvr / .cst — ثنائي، مش مقروء لسه',
+              'Gerber (.gr كطبقات) — رسومات طبقات، مش بوردفيو']
   };
   function formats(){ return FORMATS; }
+  /* detect from the bytes, not the extension */
+  function decodeText(bytes){
+    try { return new TextDecoder('utf-8', {fatal:true}).decode(bytes); }
+    catch(e){ try { return new TextDecoder('windows-1252').decode(bytes); } catch(e2){ return ''; } }
+  }
+  function identifyBytes(bytes){
+    if (!bytes || !bytes.length) return {kind:'ملف فاضي', text:''};
+    if (bytes[0] === 0x50 && bytes[1] === 0x4B && bytes[2] === 0x03) return {kind:'ZIP مضغوط', text:''};
+    var lim = Math.min(bytes.length, 65536), head = '';
+    for (var i = 0; i < lim; i++) head += String.fromCharCode(bytes[i]);
+    if (head.indexOf('$HEADER') >= 0) return {kind:'GENCAD', text:decodeText(bytes)};
+    if (head.indexOf('SILKSCREEN_TOP') >= 0 || head.indexOf('SILKSCREEN_BOTTOM') >= 0) return {kind:'TestLink (.tvw، ثنائي)', text:''};
+    if (head.indexOf('BRDOUT:') >= 0){
+      var full = decodeText(bytes);
+      if (full.indexOf('PARTS:') >= 0 && full.indexOf('PINS:') >= 0) return {kind:'BRDOUT / Great Guo (نص)', text:full};
+    }
+    var printable = 0, n = Math.min(bytes.length, 4096);
+    for (var j = 0; j < n; j++){ var b = bytes[j]; if (b === 9 || b === 10 || b === 13 || (b >= 32 && b < 127) || b >= 160) printable++; }
+    if (n && printable / n > 0.9) return {kind:'نص غير معروف', text:decodeText(bytes)};
+    return {kind:'ثنائي غير معروف', text:''};
+  }
+
   function identify(text){
     var head = text.slice(0, 200);
     if (head.indexOf('BRDOUT:') >= 0 || head.indexOf('GREAT_GUO') >= 0) return 'BRDOUT / Great Guo (نص)';
@@ -266,7 +413,7 @@ window.BVLib = (function(){
     return {kind:'pin', ref:pick[0], pin:pick[1], value:c.v, x:+(xy[0]*0.0254).toFixed(1), y:+(xy[1]*0.0254).toFixed(1), side:c.l};
   }
 
-  return {parseGenCAD:parseGenCAD, identify:identify, pinNetIndex:pinNetIndex,
+  return {parseGenCAD:parseGenCAD, identify:identify, identifyBytes:identifyBytes, decodeText:decodeText, pinNetIndex:pinNetIndex,
           analyse:analyse, measurePoint:measurePoint, classify:classify, family:family, isGnd:isGnd, formats:formats,
           railVolts:railVolts, isZeroOhm:isZeroOhm, regulatorOutputs:regulatorOutputs};
 })();
