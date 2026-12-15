@@ -927,9 +927,16 @@ window.MEAS = (function(){
     return (lo != null && hi != null) ? ((v >= lo && v <= hi) ? {cls:'ok', txt:'داخل المدى'} : {cls:'bad', txt:'خارج المدى'}) : {cls:'', txt:'—'};
   }
   function rangeFromName(net){
-    var m = /(\d+(?:\.\d+)?)\s*V/.exec(String(net || ''));
-    if (!m) return null;
-    var v = parseFloat(m[1]);
+    /* اسم النت هو المصدر: +3VALW = 3.3 V و +1V8 = 1.8 V، وإشارات زي EN/PG/FB مش جهد */
+    var v = null;
+    try { if (window.BVLib && window.BVLib.railVolts) v = window.BVLib.railVolts(net); } catch(e){ v = null; }
+    if (v == null){
+      var m = /(\d+(?:\.\d+)?)\s*V/.exec(String(net || ''));
+      if (!m) return null;
+      v = parseFloat(m[1]);
+      if (v === 3) v = 3.3;
+      if (v === 5) v = 5.0;
+    }
     if (!(v > 0)) return null;
     var tol = v >= 10 ? 0.6 : (v >= 4 ? 0.15 : 0.1);
     return {lo:+(v-tol).toFixed(2), hi:+(v+tol).toFixed(2), unit:'V', from:'name'};
