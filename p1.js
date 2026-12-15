@@ -750,5 +750,32 @@ window.FAULT = (function(){
     return items;
   }
 
-  return {rank:rank, isGnd:isGnd, coords:coords};
+  /* الملف (الفلتر) على النت — نقطة القياس الصح للمقاومة والديود */
+  function railCoil(bv, pinNet, net){
+    if (!bv || !net || !bv.nets[net]) return null;
+    var a = window.BVLib.analyse(bv, pinNet, net);
+    var coil = (a.series || []).filter(function(s){ return s.kind === 'ind' && /^(PL|L|FL)/i.test(s.ref); })[0]
+            || (a.series || []).filter(function(s){ return /^(PL|L)/i.test(s.ref); })[0];
+    var ref = coil ? coil.ref : null;
+    if (!ref){
+      var nodes = bv.nets[net] || [];
+      for (var i = 0; i < nodes.length; i++){
+        if (/^(PL|L)\d/i.test(nodes[i][0])){ ref = nodes[i][0]; break; }
+      }
+    }
+    if (!ref) return null;
+    var c = bv.comp[ref] || {};
+    /* النقطة الثانوية: رجل المولد (IC كبير) اللي على نفس النت */
+    var reg = null;
+    (bv.nets[net] || []).forEach(function(nd){
+      if (reg) return;
+      var cc = bv.comp[nd[0]] || {};
+      if (Object.keys(cc.n || {}).length < 8) return;
+      if (!/^(PU|PQ|U|Q)/i.test(nd[0])) return;
+      reg = {ref:nd[0], pin:String(nd[1]), value:cc.v || ''};
+    });
+    return {ref:ref, pin:'', value:c.v || '', x:c.x, y:c.y, side:(c.l === 'B' ? 'B' : 'T'), reg:reg};
+  }
+
+  return {rank:rank, railCoil:railCoil, isGnd:isGnd, coords:coords};
 })();
