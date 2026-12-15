@@ -56,8 +56,12 @@ window.WORKSHOP = (function(){
   /* --- injection helper: computed from the rail's own data, never a guess --- */
   function injection(netName, expectedText, bv){
     var vNom = null, src = '';
-    var m = /(\d+(?:\.\d+)?)\s*V/.exec(String(netName || ''));
-    if (m){ vNom = parseFloat(m[1]); src = 'اسم النت (' + netName + ')'; }
+    try { if (window.BVLib && window.BVLib.railVolts) vNom = window.BVLib.railVolts(netName); } catch(e){ vNom = null; }
+    if (vNom != null){ src = 'اسم النت (' + netName + ')'; }
+    if (vNom == null){
+      var m = /(\d+(?:\.\d+)?)\s*V/.exec(String(netName || ''));
+      if (m){ vNom = parseFloat(m[1]); if (vNom === 3) vNom = 3.3; if (vNom === 5) vNom = 5.0; src = 'اسم النت (' + netName + ')'; }
+    }
     if (vNom == null && expectedText){
       var r = /(\d+(?:\.\d+)?)\s*[–-]\s*(\d+(?:\.\d+)?)/.exec(String(expectedText));
       if (r){ vNom = +(((parseFloat(r[1]) + parseFloat(r[2])) / 2).toFixed(2)); src = 'المدى المتوقع للمرحلة (' + expectedText + ')'; }
