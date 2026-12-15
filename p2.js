@@ -170,6 +170,22 @@ window.AI = (function(){
     return head + body + '\n' + ask;
   }
 
+  function buildComponentGuessPrompt(ctx){
+    var head = 'You are helping a laptop board-repair technician find the faulty component. '
+      + 'Everything under FILE DATA comes from his schematic/boardview. Everything you conclude is your own judgement and must be labelled as such.\n\n';
+    var body = 'RAIL: ' + (ctx.net || 'غير معروف') + '\n'
+      + 'STAGE: ' + (ctx.stage || '') + '\n'
+      + 'EXPECTED ON THIS RAIL: ' + (ctx.expected || '') + '\n'
+      + 'BOARDVIEW: ' + (ctx.bvSummary || 'لا يوجد بوردفيو') + '\n'
+      + 'HIS READINGS SO FAR:\n' + (ctx.reading || 'لسه ما قاسش') + '\n'
+      + 'SUSPECTS RANKED FROM THE FILE (this order is the file order, do not claim it is yours):\n' + (ctx.suspects || 'لا يوجد') + '\n';
+    var ask = 'TASK: give your best guess at the faulty component. Answer in Arabic with technical terms in English: '
+      + 'a numbered ranking of at most 3 designators, each with (a) the designator and pin, (b) why you picked it, '
+      + '(c) the measurement that would confirm or rule it out, and the value you expect. '
+      + 'End with one line starting with "حدود الاجتهاد:" saying what you could not check.';
+    return head + body + '\n' + ask;
+  }
+
   function buildDatasheetPrompt(part, net, pin){
     return 'Find the manufacturer datasheet for the part number "' + (part || '') + '".\n'
       + 'Board context: the part sits on net ' + (net || 'unknown') + (pin ? (' at pin ' + pin) : '') + '.\n\n'
@@ -295,7 +311,7 @@ window.AI = (function(){
   return {conns:conns, active:active, activeId:activeId, setActive:setActive, saveConn:saveConn, delConn:delConn,
           newId:newId, geminiDefault:geminiDefault, GEMINI_BASE:GEMINI_BASE,
           hasKey:hasKey, call:call, listModels:listModels, buildPrompt:buildPrompt, buildModelPrompt:buildModelPrompt,
-          buildFaultPrompt:buildFaultPrompt, buildDatasheetPrompt:buildDatasheetPrompt, buildReadingPrompt:buildReadingPrompt, callGrounded:callGrounded, summarise:summarise, errText:errText,
+          buildFaultPrompt:buildFaultPrompt, buildComponentGuessPrompt:buildComponentGuessPrompt, buildDatasheetPrompt:buildDatasheetPrompt, buildReadingPrompt:buildReadingPrompt, callGrounded:callGrounded, summarise:summarise, errText:errText,
           SUGGESTED:SUGGESTED, DEFAULT_MODEL:DEFAULT_MODEL, callsToday:callsToday};
 })();
 
@@ -817,12 +833,59 @@ window.AI = (function(){
       return b;
     }
     function redraw(){ window.BOARD.draw(cv, S.bv, S.current && S.bv.comp[S.current] ? S.current : '', function(ref){ if (ref){ $('q').value = ref; S.__drawerNext = true; doSearch(); } }); }
+    function ptCoord(ref){
+      if (!S.bv || !ref) return null;
+      var c = S.bv.comp[ref];
+      if (c && c.x != null) return {x:c.x, y:c.y, side:(c.l === 'B' ? 'B' : 'T')};
+      return null;
+    }
+    function markersFor(){
+      var out = [], step = S.__step;
+      if (!S.bv || !step) return out;
+      var cur = step.ref ? ptCoord(step.ref) : null;
+      if (!cur && step.net){
+        var mp = window.BVLib.measurePoint(S.bv, step.net);
+        if (mp && mp.x != null) cur = {x:mp.x / 0.0254, y:mp.y / 0.0254, side:(mp.side === 'B' ? 'B' : 'T')};
+      }
+      if (cur) out.push({x:cur.x, y:cur.y, side:cur.side, state:'cur', label:(step.ref || step.net || '')});
+      if (step.stage && step.net){
+        var items = [];
+        try { items = window.FAULT.rank(S.bv, S.pinNet, step.net); } catch(e){}
+        var n = 2;
+        for (var i = 0; i < items.length && n < 4; i++){
+          var it = items[i];
+          if (step.ref && it.ref === step.ref) continue;
+          var pp = window.MEAS.getPoint(pKey(step.net, it.ref, it.pin || '')) || {};
+          if (pp.state) continue;
+          var cd = ptCoord(it.ref);
+          if (!cd) continue;
+          out.push({x:cd.x, y:cd.y, side:cd.side, state:'next', rank:n, label:it.ref});
+          n++;
+        }
+      }
+      var all = window.MEAS.allPoints();
+      Object.keys(all).forEach(function(k){
+        var pp2 = all[k];
+        if (!pp2 || !pp2.state || !pp2.ref || pp2.net !== step.net) return;
+        var c2 = ptCoord(pp2.ref);
+        if (!c2) return;
+        var ok = pp2.state === 'present' || (pp2.state === 'value' && inRange(step, pp2.value) === true);
+        out.push({x:c2.x, y:c2.y, side:c2.side, state: ok ? 'done-ok' : 'done-bad', label:pp2.ref});
+      });
+      return out;
+    }
+    window.__redrawBoard = function(){
+      cv.side = (S.__step && S.__step.side) ? S.__step.side : 'T';
+      try { window.BOARD.setMarkers(markersFor()); } catch(e){}
+      redraw();
+    };
     row.appendChild(b2('تكبير +', function(){ window.BOARD.zoomBy(1.25); redraw(); }, false));
     row.appendChild(b2('تصغير −', function(){ window.BOARD.zoomBy(0.8); redraw(); }, false));
     row.appendChild(b2('إعادة الضبط', function(){ window.BOARD.reset(); redraw(); }, false));
     row.appendChild(b2('🎤 قراءة صوتية (عربي)', function(){ voice('ar-EG'); }, true));
     row.appendChild(b2('🎤 English', function(){ voice('en-US'); }, false));
     row.appendChild(b2('احفظ كمرجع بورد سليم', function(){ saveRef(); }, false));
+    try { window.__redrawBoard(); } catch(e){}
     row.appendChild(b2('قارن بأقرب مرجع', function(){ cmpRef(); }, false));
     host.appendChild(row);
     var note = el('div','muted');
@@ -2284,6 +2347,89 @@ window.AI = (function(){
     if (window.__updateStuck){ try { window.__updateStuck(true); } catch(e){} }
   }
 
+  function renderSuggestions(host){
+    if (!host) return;
+    var list = S.__suggest || [];
+    var keep = host.querySelector('.sugList');
+    if (keep) keep.remove();
+    if (!list.length) return;
+    var wrap = el('div');
+    wrap.className = 'sugList';
+    wrap.style.cssText = 'margin-top:8px;border:1px solid #6b5320;border-radius:8px;padding:8px;background:#141a21';
+    wrap.appendChild(el('div','muted','اقتراحات الموديل اللي قبلتها — مش بتغيّر ترتيب المشتبهين من الملف:'));
+    list.forEach(function(sg){
+      var line = el('div');
+      line.style.cssText = 'font-size:12.5px;margin-top:4px;white-space:pre-wrap';
+      line.textContent = '• ' + sg.net + ': ' + sg.text.slice(0, 400);
+      wrap.appendChild(line);
+    });
+    host.appendChild(wrap);
+  }
+
+  async function askModel(step){
+    var host = $('nextSuggest');
+    if (!host) return;
+    host.innerHTML = '';
+    if (!window.AI || !window.AI.hasKey()){
+      var m = el('div');
+      m.style.cssText = 'font-size:12.5px;margin-top:8px;color:#e8d9b5;border:1px solid #6b5320;background:#1d1a10;border-radius:8px;padding:8px';
+      m.textContent = 'مفيش اتصال موديل مضبوط، فمفيش اقتراح. حط مفتاح من «الإعدادات» الأول. الاقتراح ما بيشتغلش لوحده — بيتبعت بس لما تضغط الزرار ده.';
+      host.appendChild(m);
+      return;
+    }
+    var items = [];
+    if (S.bv && step.net){ try { items = window.FAULT.rank(S.bv, S.pinNet, step.net).slice(0, 8); } catch(e){ items = []; } }
+    var readings = window.MEAS.items().map(function(it){
+      return (it.net || '') + ' ' + (it.ref || '') + (it.pin ? (':' + it.pin) : '') + ' = ' + (it.value || '') + (it.unit || '');
+    }).join('\n');
+    var ctx = {
+      net: step.net || '', stage: step.stage ? step.stage.stage.ar : '', expected: step.expected || '',
+      reading: readings || '', bvSummary: S.bv ? (S.bv.count.comps + ' components, ' + S.bv.count.nets + ' nets') : '',
+      suspects: items.map(function(it, i){ return (i + 1) + ') ' + it.ref + (it.pin ? (':' + it.pin) : '') + ' — ' + it.ar; }).join('\n')
+    };
+    var wait = el('div','muted','بستشير الموديل…');
+    wait.style.marginTop = '8px';
+    host.appendChild(wait);
+    try {
+      var text = await window.AI.call(window.AI.buildComponentGuessPrompt(ctx));
+      host.innerHTML = '';
+      var card = el('div');
+      card.style.cssText = 'margin-top:8px;border:1px dashed #6b5320;background:#1d1a10;border-radius:8px;padding:9px 11px;font-size:12.5px';
+      var hd = el('div');
+      hd.style.cssText = 'font-weight:700;color:#e8d9b5;margin-bottom:4px';
+      hd.textContent = 'اجتهاد الموديل — مش قياس ومش من الملف';
+      card.appendChild(hd);
+      var body = el('div');
+      body.style.cssText = 'white-space:pre-wrap';
+      body.textContent = text;
+      card.appendChild(body);
+      var acts = el('div');
+      acts.style.cssText = 'display:flex;gap:8px;margin-top:8px';
+      function mk2(label, fn){
+        var b = el('button', null, label);
+        b.style.cssText = 'padding:5px 10px;border-radius:7px;border:1px solid var(--line);background:#141a21;color:var(--ink);font-size:12.5px;cursor:pointer';
+        b.addEventListener('click', fn);
+        return b;
+      }
+      acts.appendChild(mk2('سجّله كاقتراح', function(){
+        S.__suggest = S.__suggest || [];
+        S.__suggest.push({net:step.net || '', text:text, at:Date.now()});
+        card.remove();
+        renderSuggestions(host);
+      }));
+      acts.appendChild(mk2('تجاهل', function(){ card.remove(); }));
+      card.appendChild(acts);
+      host.appendChild(card);
+      renderSuggestions(host);
+    } catch(e){
+      host.innerHTML = '';
+      var er = el('div','muted');
+      er.style.marginTop = '8px';
+      er.textContent = window.AI.errText(e);
+      host.appendChild(er);
+    }
+  }
+
   var flashMsg = '';
   function flash(t){ flashMsg = t; var f = $('nextFlash'); if (f) f.textContent = t; }
 
@@ -2333,6 +2479,23 @@ window.AI = (function(){
     host.hidden = false;
     host.innerHTML = '';
     var step = computeStep();
+    if (step){
+      var savedKind = (window.MEAS.getPoint(step.key) || {}).kind || 'V';
+      step.mkind = savedKind;
+      if ((savedKind === 'R' || savedKind === 'D') && step.stage && step.net && S.bv){
+        var coil = null;
+        try { coil = window.FAULT.railCoil(S.bv, S.pinNet, step.net); } catch(e){}
+        if (coil && coil.ref && coil.ref !== step.ref){
+          step.secondary = (coil.reg ? (coil.reg.ref + ':' + coil.reg.pin) : (step.ref ? (step.ref + (step.pin ? (':' + step.pin) : '')) : ''));
+          step.ref = coil.ref; step.pin = coil.pin || ''; step.side = coil.side || '';
+          step.part = coil.value || '';
+          step.coilWhy = 'قياس ' + (savedKind === 'R' ? 'المقاومة للأرضي' : 'الديود') + ' على الملف ' + coil.ref
+            + ' (ملف الفلتر على النت) — مش على رجل الـ IC. رجل المولد تبقى نقطة ثانوية'
+            + (step.secondary ? (' (' + step.secondary + ')') : '') + '.';
+          step.key = pKey(step.net, coil.ref, coil.pin || '');
+        }
+      }
+    }
     S.__step = step;
     host.appendChild(pathLine(rows, step));
 
@@ -2374,6 +2537,33 @@ window.AI = (function(){
     }
     box.appendChild(exp);
 
+    if (step.coilWhy){
+      var cw = el('div');
+      cw.style.cssText = 'font-size:12.5px;color:#9fc7e8;margin-bottom:6px';
+      cw.textContent = step.coilWhy;
+      box.appendChild(cw);
+    }
+    var rowK = el('div');
+    rowK.style.cssText = 'display:flex;gap:6px;align-items:center;margin-bottom:6px;font-size:12.5px';
+    rowK.appendChild(el('span','muted','نوع القياس:'));
+    var ksel = document.createElement('select');
+    ksel.style.cssText = 'padding:4px 7px;border-radius:7px;font-size:12.5px;background:#0c1116;color:var(--ink);border:1px solid var(--line)';
+    [['V','جهد V'],['R','مقاومة للأرضي Ω'],['D','ديود V'],['C','استمرارية Ω'],['A','تيار A']].forEach(function(kk){
+      var o = document.createElement('option'); o.value = kk[0]; o.textContent = kk[1];
+      if (kk[0] === (step.mkind || 'V')) o.selected = true;
+      ksel.appendChild(o);
+    });
+    ksel.addEventListener('change', function(){
+      var cur = window.MEAS.getPoint(step.key) || {};
+      cur.kind = ksel.value; cur.unit = window.MEAS.unitFor(ksel.value);
+      if (step.net) cur.net = step.net;
+      window.MEAS.setPoint(step.key, cur);
+      renderNextCard(true);
+    });
+    rowK.appendChild(ksel);
+    if (step.coilWhy) rowK.appendChild(el('span','muted','— الجهد بيفضل على نقطة القياس أو رجل الـ IC زي ما هو.'));
+    box.appendChild(rowK);
+
     var rowIn = el('div');
     rowIn.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center';
     var inp = el('input');
@@ -2408,6 +2598,19 @@ window.AI = (function(){
     });
     box.appendChild(rowIn);
 
+    var sugRow = el('div');
+    sugRow.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px';
+    var gbtn = el('button', null, 'اقترح المكوّن البايظ');
+    gbtn.style.cssText = 'padding:7px 12px;border-radius:8px;border:1px solid #6b5320;background:#1d1a10;color:#e8d9b5;font-size:12.5px;font-weight:700;cursor:pointer';
+    gbtn.addEventListener('click', function(){ askModel(step); });
+    sugRow.appendChild(gbtn);
+    sugRow.appendChild(el('span','muted','اجتهاد الموديل — بيتبعت بس لما تضغط، ومش بيغيّر ترتيب المشتبهين من الملف.'));
+    box.appendChild(sugRow);
+    var sugHost = el('div');
+    sugHost.id = 'nextSuggest';
+    box.appendChild(sugHost);
+    renderSuggestions(sugHost);
+
     if (step.why){
       var why = el('div','muted');
       why.style.cssText = 'font-size:12.5px;margin-top:6px';
@@ -2424,7 +2627,7 @@ window.AI = (function(){
     box.appendChild(fl);
     host.appendChild(box);
 
-    if (window.BOARD && S.bv && step.net) window.BOARD.setFocusPoint && window.BOARD.setFocusPoint(step);
+    if (window.__redrawBoard){ try { window.__redrawBoard(); } catch(e){} }
   }
 
   document.addEventListener('keydown', function(ev){
