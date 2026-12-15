@@ -1893,13 +1893,17 @@ window.AI = (function(){
     var modelSel = document.createElement('select');
     modelSel.id = 'aiModelSel';
     modelSel.style.cssText = inpCss() + 'direction:ltr;text-align:left';
-    var modelIn = el('input');
-    modelIn.id = 'aiModelFree';
-    modelIn.value = c.model || '';
-    modelIn.placeholder = 'أو اكتب اسم موديل مش في القائمة';
-    modelIn.style.cssText = inpCss() + 'direction:ltr;text-align:left';
-    modelSel.addEventListener('change', function(){ if (modelSel.value) modelIn.value = modelSel.value; });
-    modelWrap.appendChild(modelNote); modelWrap.appendChild(modelSel); modelWrap.appendChild(modelIn);
+    modelSel.addEventListener('change', function(){
+      if (!modelSel.value) return;
+      var g3 = JSON.parse(JSON.stringify(window.AI.active() || c));
+      g3.model = modelSel.value;
+      window.AI.saveConn(g3);
+      modelNote.textContent = 'الموديل المختار: ' + modelSel.value + ' — اتحفظ.'
+        + (modelSel.options.length > 1 ? (' (المتاح: ' + modelSel.options.length + ')') : '');
+      var f0 = document.getElementById('aiFlash');
+      if (f0){ f0.textContent = 'تم حفظ الموديل: ' + modelSel.value; f0.style.color = '#34d399'; }
+    });
+    modelWrap.appendChild(modelNote); modelWrap.appendChild(modelSel);
     field('الاسم', nameIn); field('المزوّد', provSel); field('عنوان الـ API (base URL)', baseIn); field('المفتاح', keyIn); field('الموديل', modelWrap);
     host.appendChild(grid);
 
@@ -1914,8 +1918,15 @@ window.AI = (function(){
         modelSel.appendChild(o);
       });
       modelSel.hidden = false;
-      modelNote.textContent = 'الموديلات المتاحة (' + ms.length + ') — اختر واحد، أو اكتب اسم تحت لو مش موجود.';
-      if (cc && cc.model && ms.indexOf(cc.model) < 0){ modelIn.value = cc.model; }
+      var chosen = modelSel.value;
+      if (!cc || !cc.model || ms.indexOf(cc.model) < 0){
+        var pick = ms.filter(function(m){ return /flash-lite|lite|mini|small/i.test(m); })[0] || ms[0];
+        modelSel.value = pick; chosen = pick;
+        var g4 = JSON.parse(JSON.stringify(window.AI.active() || cc));
+        g4.model = pick;
+        window.AI.saveConn(g4);
+      }
+      modelNote.textContent = 'الموديلات المتاحة (' + ms.length + ') — المختار: ' + chosen;
     }
     async function loadModels(auto){
       var cc = window.AI.active();
@@ -1936,8 +1947,19 @@ window.AI = (function(){
         window.MODEL_CACHE[cc.id + '|' + cc.provider + '|' + cc.baseUrl] = ms;
         fillModels(ms, cc);
       } catch(e){
-        modelSel.hidden = true;
-        modelNote.textContent = window.AI.errText(e);
+        /* keep the last saved model selectable instead of a text box */
+        var last = (window.AI.active() || cc || {}).model || '';
+        modelSel.innerHTML = '';
+        if (last){
+          var o2 = document.createElement('option');
+          o2.value = last; o2.textContent = last + '  (آخر موديل محفوظ)';
+          o2.selected = true;
+          modelSel.appendChild(o2);
+          modelSel.hidden = false;
+        } else {
+          modelSel.hidden = true;
+        }
+        modelNote.textContent = window.AI.errText(e) + (last ? ' — الموديل المحفوظ «' + last + '» لسه شغال.' : '');
       }
     }
     loadModels(!c.key ? false : true);
@@ -1951,7 +1973,7 @@ window.AI = (function(){
     r2.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px';
     r2.appendChild(btn('حفظ الاتصال', true, function(){
       var conn = {id:c.id, label:(nameIn.value.trim() || 'اتصال'), provider:provSel.value,
-                  baseUrl:baseIn.value.trim(), key:keyIn.value.trim(), model:(modelIn.value.trim() || modelSel.value || '')};
+                  baseUrl:baseIn.value.trim(), key:keyIn.value.trim(), model:(modelSel.value || (c.model || ''))};
       if (!conn.baseUrl){ flash('محتاج عنوان الـ API (base URL) قبل الحفظ.', true); setAiOut('محتاج عنوان الـ API (base URL) قبل الحفظ.'); return; }
       try {
         window.AI.saveConn(conn);
@@ -2189,4 +2211,4 @@ window.AI = (function(){
 })();
 
 </script></body>
-</html>
+      </html>
