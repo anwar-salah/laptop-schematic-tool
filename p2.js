@@ -95,6 +95,23 @@
     var det = window.BVLib.identifyBytes(bytes);
     var kind = det.kind;
     var text = det.text || '';
+    if (kind === 'BVR نصي (BVRAW_FORMAT_1)'){
+      try {
+        S.bv = window.BVBVR.parse(text);
+        S.bvName = file.name;
+        S.pinNet = window.BVLib.pinNetIndex(S.bv);
+        $('bvName').textContent = file.name + ' — ' + kind;
+        setStatus('اتقرأ بصيغة ' + esc(kind) + ': ' + S.bv.count.comps + ' مكوّن · ' + S.bv.count.nets + ' نت · ' + S.bv.count.pins + ' رجل'
+          + (S.bv.tp && S.bv.tp.length ? (' · ' + S.bv.tp.length + ' نقطة قياس') : '') + '.');
+        refreshStatus(); $('searchcard').hidden = false; renderChips(); renderAiCard(); renderPowerCard();
+        if ($('q').value.trim()) doSearch();
+        stateLine('البوردفيو اتقرأ بصيغة ' + kind + '.');
+        return;
+      } catch(e){
+        setStatus('الصيغة ' + esc(kind) + ' اتشخّصت، بس القراءة فشلت: ' + esc(e.message));
+        return;
+      }
+    }
     if (kind === 'BRDOUT / Great Guo (نص)'){
       try {
         S.bv = window.BVGG.parse(text);
@@ -118,11 +135,14 @@
     if (kind !== 'GENCAD'){
       $('bvName').textContent = file.name + ' — ' + kind;
       var fm = window.BVLib.formats();
-      var why = (kind === 'TestLink (.tvw، ثنائي)')
+      var why = (kind.indexOf('TestLink') === 0)
         ? 'الملف TestLink ثنائي ونصوصه مشفّرة، والقارئ بتاعه لسه مش مبني هنا.'
+        : (kind.indexOf('BV (') === 0 ? 'ده ملف قاعدة بيانات Jet/Access اللي بيستخدمه برنامج BV، وقارئه مش مبني هنا.'
+        : (kind.indexOf('CST') === 0 ? 'الملف CST ثنائي، وقارئه مش مبني هنا.'
+        : (kind.indexOf('Allegro') === 0 ? 'الملف Allegro ثنائي، وقارئه مش مبني هنا.'
         : (kind === 'ZIP مضغوط' ? 'ده أرشيف مضغوط — فك الضغط الأول وبعدين حمّل الملف اللي جواه.'
-        : (kind === 'ثنائي غير معروف' ? 'الملف ثنائي ومفيش فيه علامة صيغة معروفة (GENCAD أو BRDOUT).'
-        : 'اتشخّص كنص، بس مش GENCAD ولا BRDOUT.'));
+        : (kind === 'ثنائي غير معروف' ? 'الملف ثنائي ومفيش فيه بصمة صيغة نعرفها (GENCAD أو BRDOUT أو BVR أو TestLink).'
+        : 'اتشخّص كنص، بس مش GENCAD ولا BRDOUT ولا BVR.')))));
       setStatus('الصيغة اللي اتشخّصت: ' + esc(kind) + '. ' + why + ' بنقرا: ' + esc(fm.read.join('، ')) + '. مش بنقرا: '
         + esc(fm.notRead.join(' — ')) + '. الشغل هيكمل من المخطط PDF — ابحث بالنت أو برقم المكوّن من خانة البحث.');
       var qq = $('q');
@@ -2070,6 +2090,31 @@
     out.id = 'aiOut';
     out.textContent = 'ما فيه ردّ من الموديل لحد الآن.';
     host.appendChild(out);
+
+    /* قسم الاتصال والمفتاح: مطوي افتراضيًا، وبيتفتكر حالته */
+    try {
+      var kids = Array.prototype.slice.call(host.children);
+      var startIdx = kids.indexOf(r1);
+      if (startIdx > 0){
+        var det = document.createElement('details');
+        det.id = 'aiConnSection';
+        det.style.cssText = 'margin-top:8px;border:1px solid var(--line);border-radius:8px;padding:6px 10px';
+        var sumEl = document.createElement('summary');
+        sumEl.style.cssText = 'cursor:pointer;font-weight:700;font-size:13px';
+        var setTxt = (cur && cur.key)
+          ? ('مضبوط: ' + (cur.label || cur.provider) + ' · ' + (cur.model || 'بدون موديل'))
+          : 'مش مضبوط — مفيش مفتاح';
+        sumEl.textContent = 'الاتصال والمفتاح — ' + setTxt;
+        det.appendChild(sumEl);
+        for (var ii = startIdx; ii < kids.length; ii++) det.appendChild(kids[ii]);
+        host.appendChild(det);
+        var OPENKEY = 'schematic_ai_conn_open_v1';
+        try { det.open = localStorage.getItem(OPENKEY) === '1'; } catch(e){ det.open = false; }
+        det.addEventListener('toggle', function(){ try { localStorage.setItem(OPENKEY, det.open ? '1' : '0'); } catch(e){} });
+        var keepOut = det.querySelector('#aiOut');
+        if (keepOut) host.appendChild(keepOut);
+      }
+    } catch(e){}
   }
 
   function setAiOut(t){ var o = $('aiOut'); if (o) o.textContent = t; }
