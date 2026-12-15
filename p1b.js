@@ -113,6 +113,9 @@ window.WORKSHOP = (function(){
       + '<table><thead><tr><th>المرحلة</th><th>النت</th><th>النقطة</th><th>القراءة</th><th>المتوقع</th><th>الحكم</th></tr></thead><tbody>'
       + (rows || '<tr><td colspan="6">لا توجد قراءات مسجّلة</td></tr>')
       + '</tbody></table>'
+      + (entry.stuckStage ? ('<h2>المرحلة المتوقفة</h2><div>' + esc(entry.stuckStage) + (entry.stuckNet ? (' — <span class="mono">' + esc(entry.stuckNet) + '</span>') : '') + '</div>') : '')
+      + ((entry.suspects && entry.suspects.length) ? ('<h2>المشتبهون وقت الإصلاح</h2><div class="mono">' + esc(entry.suspects.join(', ')) + '</div>') : '')
+      + ((entry.notes && entry.notes.length) ? ('<h2>ملاحظات</h2><div>' + esc(entry.notes.join(' · ')) + '</div>') : '')
       + '<h2>الجزء المستبدل والنتيجة</h2>'
       + '<div>' + esc(entry.replaced || '—') + '</div>'
       + '<div class="meta">النتيجة: ' + esc(entry.outcome || '—') + '</div>'
@@ -161,7 +164,7 @@ window.WORKSHOP = (function(){
   }
   function msg(host){ var m = el('div','muted'); m.style.cssText = 'font-size:12.5px;margin-top:6px;min-height:16px'; host.appendChild(m); return m; }
 
-  var CTX = {model:'', readings:[], bv:null, stuckNet:'', expected:''};
+  var CTX = {model:'', readings:[], bv:null, stuckNet:'', expected:'', stuckStage:'', suspects:[]};
 
   function liveReadings(){
     if (!window.MEAS) return CTX.readings || [];
@@ -184,13 +187,17 @@ window.WORKSHOP = (function(){
     var d1 = card('1. سجل الأعطال', true);
     var body1 = el('div');
     var modelIn = input('موديل البورد', CTX.model || '', '');
-    var symIn = input('الشكوى/العطل', '', '');
-    var repIn = input('الجزء اللي استبدلته', '', '');
+    var autoSym = CTX.stuckStage ? ('المرحلة المتوقفة: ' + CTX.stuckStage + (CTX.stuckNet ? (' — ' + CTX.stuckNet) : '')) : '';
+    var symIn = input('الشكوى/العطل', autoSym, '');
+    var autoRep = (CTX.suspects && CTX.suspects.length) ? CTX.suspects.slice(0, 3).join(', ') : '';
+    var repIn = input('الجزء اللي استبدلته (مرشّح من المشتبهين)', autoRep, '');
+    var noteIn = input('ملاحظة على العطل (اختياري)', '', '');
     var outIn = input('النتيجة (اتصلح / لسه / عميل رفض)', '', '');
     var m1 = msg(body1);
     body1.appendChild(row([modelIn]));
     body1.appendChild(row([symIn]));
     body1.appendChild(row([repIn, outIn]));
+    body1.appendChild(row([noteIn]));
     body1.appendChild(row([
       button('سجّل العطل', true, function(){
         if (!modelIn.value.trim()){ m1.textContent = 'اكتب موديل البورد الأول.'; m1.style.color = '#f87171'; return; }
@@ -200,7 +207,8 @@ window.WORKSHOP = (function(){
                   expected:(r.lo != null ? (r.lo + '–' + r.hi + ' ' + r.unit) : ''), result:r.result || ''};
         });
         var e = addEntry({model:modelIn.value.trim(), symptom:symIn.value.trim(), replaced:repIn.value.trim(),
-                          outcome:outIn.value.trim(), readings:rd, at:stamp()});
+                          outcome:outIn.value.trim(), note:noteIn.value.trim(), stuckStage:CTX.stuckStage || '',
+                          stuckNet:CTX.stuckNet || '', suspects:(CTX.suspects || []).slice(0, 5), readings:rd, at:stamp()});
         m1.textContent = 'اتسجّل عطل جديد لـ ' + e.model + ' (' + rd.length + ' قراءة).';
         m1.style.color = '#34d399';
         paintList(); paintCommon();
@@ -252,7 +260,7 @@ window.WORKSHOP = (function(){
       var a = readLog().slice(0, 8);
       if (!a.length){ listBox.appendChild(el('div','muted','مفيش أعطال مسجّلة لحد الآن.')); return; }
       var tb = el('table');
-      tb.innerHTML = '<thead><tr><th>التاريخ</th><th>الموديل</th><th>الشكوى</th><th>المستبدل</th><th>النتيجة</th><th></th></tr></thead>';
+      tb.innerHTML = '<thead><tr><th>التاريخ</th><th>الموديل</th><th>الشكوى</th><th>المستبدل</th><th>النتيجة</th><th>ملاحظات</th><th></th></tr></thead>';
       var tbody = el('tbody');
       a.forEach(function(r){
         var tr = el('tr');
@@ -261,8 +269,25 @@ window.WORKSHOP = (function(){
         tr.appendChild(el('td', null, r.symptom || ''));
         tr.appendChild(el('td', null, r.replaced || '—'));
         tr.appendChild(el('td', null, r.outcome || '—'));
+        var notes = (r.notes || []).slice();
+        if (r.note) notes.unshift(r.note);
+        var tdN = el('td','muted', notes.length ? notes.join(' · ') : '—');
+        tr.appendChild(tdN);
         var td = el('td');
         td.appendChild(button('تقرير', false, function(){ openReport(r, settings().techName || ''); }));
+        td.appendChild(button('+ ملاحظة', false, function(){
+          var t = prompt('ملاحظة تتضاف للسجل:');
+          if (!t || !t.trim()) return;
+          var a2 = readLog();
+          for (var i2=0;i2<a2.length;i2++){
+            if (a2[i2].id === r.id){
+              a2[i2].notes = (a2[i2].notes || []);
+              a2[i2].notes.push(stamp().slice(0,10) + ': ' + t.trim());
+            }
+          }
+          writeLog(a2); paintList();
+          m1.textContent = 'اتضافت الملاحظة.'; m1.style.color = '#34d399';
+        }));
         tr.appendChild(td);
         tbody.appendChild(tr);
       });
@@ -346,6 +371,8 @@ window.WORKSHOP = (function(){
       if (ctx.bv !== undefined) CTX.bv = ctx.bv;
       if (ctx.stuckNet != null) CTX.stuckNet = ctx.stuckNet;
       if (ctx.expected != null) CTX.expected = ctx.expected;
+      if (ctx.stuckStage != null) CTX.stuckStage = ctx.stuckStage;
+      if (ctx.suspects) CTX.suspects = ctx.suspects;
     }
     var host = document.getElementById('workshop');
     if (host) render(host);
