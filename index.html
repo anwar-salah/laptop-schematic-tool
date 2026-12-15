@@ -667,6 +667,15 @@ window.AI = (function(){
     return head + body + '\n\n' + ask;
   }
 
+  function buildModelPrompt(boardModel){
+    return 'You are helping a laptop board-repair technician who has NO schematic and NO boardview for this board.\n'
+      + 'BOARD MODEL: ' + boardModel + '\n\n'
+      + 'TASK: from your own knowledge of this board model and of typical laptop power sequencing, produce the power-up sequence as JSON only, no prose, no markdown fences.\n'
+      + 'Format: [{"stage":1,"stageName":"...","rail":"...","net":"...","ref":"...","pin":"...","expected":"3.3 V","measure":"...","failures":"...","confidence":"high|low"}]\n'
+      + 'Rules: use "UNKNOWN" for any designator, net name or pin you are not sure about. Never invent a page number or a test-point coordinate. '
+      + 'Set confidence to "high" only for generic sequencing rules that apply to nearly every board; use "low" for anything specific to this model you are unsure of.';
+  }
+
   async function listModels(){
     var key = getKey();
     if (!key) throw new Error('NO_KEY');
@@ -725,7 +734,7 @@ window.AI = (function(){
   }
 
   return {hasKey:hasKey, getKey:getKey, setKey:setKey, clearKey:clearKey, call:call, listModels:listModels,
-          buildPrompt:buildPrompt, summarise:summarise, errText:errText,
+          buildPrompt:buildPrompt, buildModelPrompt:buildModelPrompt, summarise:summarise, errText:errText,
           getModel:getModel, setModel:setModel, SUGGESTED:SUGGESTED, DEFAULT_MODEL:DEFAULT_MODEL, callsToday:callsToday};
 })();
 
@@ -818,6 +827,9 @@ window.AI = (function(){
       S.pinNet = window.BVLib.pinNetIndex(S.bv);
       $('bvName').textContent = file.name;
       refreshStatus();
+      $('searchcard').hidden = false;
+      renderChips();
+      renderAiCard();
       renderPowerCard();
       if ($('q').value.trim()) doSearch();
     } catch(e){
@@ -1184,11 +1196,94 @@ window.AI = (function(){
     return {rows:rows, signals:inf.signals};
   }
 
+  function powerLevel(){
+    if (S.pages.length && S.bv) return 'both';
+    if (S.bv && !S.pages.length) return 'bv';
+    if (S.pages.length && !S.bv) return 'pdf';
+    return 'none';
+  }
+
+  var LEVEL_TEXT = {
+    both: {t:'المستوى 1 — مخطط + بوردفيو', d:'أقوى استنتاج: النتس والإحداثيات من البوردفيو، والصفحات والإشارات من المخطط.'},
+    bv:   {t:'المستوى 2 — بوردفيو بس', d:'المخطط مش محمّل. الاستنتاج من أسماء النتس وقيم المكوّنات والتوبولوجي في البوردفيو، ومفيش أرقام صفحات.'},
+    pdf:  {t:'المستوى 2أ — مخطط بس', d:'مفيش بوردفيو، فمفيش إحداثيات ولا أطراف مكوّنات. الاستنتاج من نص المخطط بس.'},
+    none: {t:'المستوى 3 — مفيش ملفات', d:'مفيش مخطط ولا بوردفيو. الاقتراح تحت من معرفة الموديل نفسه، غير مؤكد، ومفصول تمامًا عن أي قراءة من ملف.'}
+  };
+
+  function renderModelOnly(host){
+    var h = el('div');
+    h.style.cssText = 'font-weight:600;font-size:16px;margin-bottom:6px';
+    h.textContent = 'تسلسل الباور — من معرفة الموديل';
+    host.appendChild(h);
+    host.appendChild(el('div','muted','اكتب موديل البورد واضغط الزر. اللي يرجع من الموديل بيتحط في قسم لوحده تحت، ومكتوب عليه إنه غير مؤكد، ومش بيتخلط مع أي حاجة من ملف.'));
+
+    var row = el('div');
+    row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center';
+    var inp = el('input');
+    inp.id = 'boardModelIn';
+    inp.type = 'text'; inp.placeholder = 'موديل البورد، مثال: Dell 5400 LA-G891P';
+    inp.style.cssText = 'flex:1 1 280px;padding:9px 11px;border:1px solid var(--line);border-radius:8px;direction:ltr;text-align:left';
+    var b = el('button', null, 'اقترح من معرفة الموديل');
+    b.style.cssText = 'padding:9px 16px;border-radius:8px;border:0;background:var(--brand);color:#fff;cursor:pointer;font-weight:600;font-size:13.5px';
+    b.addEventListener('click', function(){
+      var m = inp.value.trim();
+      if (!m){ setAiOut('اكتب موديل البورد الأول.'); return; }
+      runAi('modelonly', m);
+    });
+    inp.addEventListener('keydown', function(e){ if (e.key === 'Enter' && inp.value.trim()) runAi('modelonly', inp.value.trim()); });
+    row.appendChild(inp); row.appendChild(b);
+    host.appendChild(row);
+
+    var box = el('div');
+    box.id = 'modelOnlyBox';
+    host.appendChild(box);
+  }
+
+  function renderModelOnlyRows(rows, rawText){
+    var box = $('modelOnlyBox');
+    if (!box) return;
+    box.innerHTML = '';
+    var warn = el('div');
+    warn.style.cssText = 'border:1px solid #e0b4ae;background:#fdf4f3;border-radius:9px;padding:9px 11px;margin-top:12px;font-size:13.5px';
+    warn.innerHTML = '<b>معرفة الموديل — غير مؤكدة</b><div class="muted">كل الصفوف دي من الموديل نفسه، مش من أي ملف. راجعها على البورد قبل ما تعتمد عليها.</div>';
+    box.appendChild(warn);
+    if (!rows || !rows.length){
+      box.appendChild(el('div','aiOut', rawText || ''));
+      return;
+    }
+    var tb = el('table');
+    tb.innerHTML = '<thead><tr><th>#</th><th>المرحلة</th><th>النت</th><th>المتوقع</th><th>مكان القياس</th><th>الثقة</th><th>لو فشلت</th></tr></thead>';
+    var tbody = el('tbody');
+    rows.forEach(function(r, i){
+      var tr = el('tr');
+      tr.appendChild(el('td', null, String(r.stage || (i+1))));
+      tr.appendChild(el('td', null, (r.stageName || r.rail || '—')));
+      tr.appendChild(el('td','mono', r.net || '—'));
+      tr.appendChild(el('td','mono', r.expected || '—'));
+      var mp = [r.ref, r.pin].filter(function(x){ return x && String(x).toUpperCase() !== 'UNKNOWN'; }).join(':');
+      tr.appendChild(el('td','mono', mp || r.measure || '—'));
+      var conf = String(r.confidence || '').toLowerCase();
+      var td = el('td');
+      td.innerHTML = '<span class="mpBadge ' + (conf === 'high' ? 'ok' : '') + '">' + esc(conf === 'high' ? 'عالية' : (conf === 'low' ? 'ضعيفة' : (conf || 'غير مذكورة'))) + '</span>';
+      tr.appendChild(td);
+      tr.appendChild(el('td','muted', r.failures || '—'));
+      tbody.appendChild(tr);
+    });
+    tb.appendChild(tbody);
+    box.appendChild(tb);
+  }
+
   function renderPowerCard(){
     var host = $('powercard');
-    if (!S.pages.length && !S.bv){ host.hidden = true; return; }
     host.hidden = false;
     host.innerHTML = '';
+    var lvl = powerLevel();
+    var lv = LEVEL_TEXT[lvl];
+    var bh = el('div');
+    bh.style.cssText = 'border:1px solid ' + (lvl==='none' ? '#e0b4ae' : '#b9d2e8') + ';background:' + (lvl==='none' ? '#fdf4f3' : '#f2f8fd') + ';border-radius:9px;padding:9px 11px;margin-bottom:10px;font-size:13.5px';
+    bh.innerHTML = '<b>' + esc(lv.t) + '</b><div class="muted">' + esc(lv.d) + '</div>';
+    host.appendChild(bh);
+    if (lvl === 'none'){ renderModelOnly(host); return; }
     var built = buildStages();
     var rows = built.rows;
 
@@ -1431,7 +1526,10 @@ window.AI = (function(){
 
   function buildBrief(question){
     var L = [];
-    L.push('موجز بورد لابتوب — ' + (S.pdfName || 'بدون مخطط'));
+    var typedModel = ($('boardModelIn') && $('boardModelIn').value.trim()) || '';
+    L.push('موجز بورد لابتوب — ' + (S.pdfName || (S.bvName ? 'بوردفيو بدون مخطط' : (typedModel || 'بدون ملفات'))));
+    if (typedModel) L.push('موديل مكتوب: ' + typedModel);
+    if (!S.pages.length && !S.bv) L.push('ملاحظة: مفيش ملفات محمّلة — الموجز ده من غير قراءة أي ملف.');
     if (S.bvName) L.push('بوردفيو: ' + S.bvName + ' (' + S.bv.count.comps + ' مكوّن، ' + S.bv.count.nets + ' نت' + (S.bv.hasCoords ? '' : '، بدون إحداثيات') + ')');
     if (S.pages.length) L.push('صفحات المخطط المفهرسة: ' + S.pages.length);
 
@@ -1514,12 +1612,19 @@ window.AI = (function(){
   }
 
   async function runAi(kind, question){
-    if (!S.pages.length){ setAiOut('حمّل ملف مخطط الأول.'); return; }
+    if (!S.pages.length && !S.bv && kind !== 'modelonly'){ setAiOut('حمّل ملف مخطط أو بوردفيو الأول، أو استخدم قسم «معرفة الموديل» تحت.'); return; }
     setAiOut('جاري سؤال الموديل…');
-    var prompt = window.AI.buildPrompt(kind, question, S.bv, S.pages);
+    var prompt = (kind === 'modelonly')
+      ? window.AI.buildModelPrompt(question)
+      : window.AI.buildPrompt(kind, question, S.bv, S.pages);
     try {
       var text = await window.AI.call(prompt);
-      if (kind === 'sequence'){
+      if (kind === 'modelonly'){
+        var moRows = null;
+        try { var mm = text.match(/\[[\s\S]*\]/); if (mm) moRows = JSON.parse(mm[0]); } catch(e){ moRows = null; }
+        renderModelOnlyRows(moRows, text);
+        setAiOut('رجّع الموديل ' + (moRows && moRows.length ? moRows.length + ' صف' : 'ردّ نصي') + ' — في قسم «معرفة الموديل» تحت، منفصل عن أي قراءة من ملف.');
+      } else if (kind === 'sequence'){
         var rows = null;
         try {
           var m = text.match(/\[[\s\S]*\]/);
@@ -1565,6 +1670,7 @@ window.AI = (function(){
     });
   }
   renderAiCard();
+  renderPowerCard();
   hookDrop('dropPdf','filePdf', loadPdf);
   hookDrop('dropBv','fileBv', loadBv);
   $('go').addEventListener('click', doSearch);
