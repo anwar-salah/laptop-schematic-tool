@@ -120,6 +120,78 @@ window.BVGG = (function(){
   return {detect:detect, parse:parse};
 })();
 
+/* BVR text boardview: "BVRAW_FORMAT_1" with <<Layout>> / <<Nail>> / <<Pin>> sections.
+   Pin rows: PART SIDE ID NAME X Y LAYER NET ; coordinates are inches. */
+window.BVBVR = (function(){
+  "use strict";
+  function detect(text){
+    if (!text) return false;
+    return text.slice(0, 64).indexOf('BVRAW_FORMAT') >= 0 && text.indexOf('<<Pin>>') >= 0;
+  }
+  function parse(text){
+    var lines = text.split(/\r?\n/);
+    var comps = {}, nets = {}, tp = [], pinCount = 0;
+    var sec = '', i, n = lines.length;
+    for (i = 0; i < n; i++){
+      var ln = lines[i].trim();
+      if (!ln) continue;
+      var h = /^<<([A-Za-z0-9_ ]+)>>$/.exec(ln);
+      if (h){ sec = h[1].toLowerCase(); continue; }
+      if (/^PART\s+SIDE\s+ID\s+NAME/.test(ln)) continue;
+      if (/^PROBE\s+X\s+Y/.test(ln)) continue;
+      if (/^X\s*,\s*Y/.test(ln)) continue;
+
+      if (sec === 'pin'){
+        var p = ln.split(/\s+/);
+        if (p.length < 7) continue;
+        var ref = p[0], side = (p[1] || '').indexOf('B') >= 0 ? 'B' : 'T';
+        var pinName = p[3];
+        var x = parseFloat(p[4]), y = parseFloat(p[5]);
+        var net = p.slice(7).join(' ');
+        if (isNaN(x) || isNaN(y)) continue;
+        var c = comps[ref] || {x:0, y:0, l:side, r:0, shape:'', v:'', p:'', m:'', n:{}, _sx:0, _sy:0, _c:0};
+        c._sx += x; c._sy += y; c._c++;
+        c.x = c._sx / c._c; c.y = c._sy / c._c;
+        c.l = side;
+        c.n[pinName] = [x, y];
+        comps[ref] = c;
+        if (net && net !== 'NC'){
+          if (!nets[net]) nets[net] = [];
+          nets[net].push([ref, pinName]);
+          pinCount++;
+        }
+      } else if (sec === 'nail'){
+        var q = ln.split(/\s+/);
+        if (q.length < 8) continue;
+        var nx = parseFloat(q[1]), ny = parseFloat(q[2]);
+        var nside = (q[5] || '').indexOf('B') >= 0 ? 'B' : 'T';
+        var nnet = q.slice(7).join(' ');
+        if (!isNaN(nx) && !isNaN(ny) && nnet) tp.push({n:nnet, x:nx, y:ny, l:nside});
+      }
+    }
+    /* inches -> mils for the rest of the app */
+    Object.keys(comps).forEach(function(r){
+      var c = comps[r];
+      c.x = c.x * 1000; c.y = c.y * 1000;
+      Object.keys(c.n).forEach(function(k){ c.n[k] = [c.n[k][0] * 1000, c.n[k][1] * 1000]; });
+      delete c._sx; delete c._sy; delete c._c;
+    });
+    tp.forEach(function(t){ t.x = t.x * 1000; t.y = t.y * 1000; });
+
+    var withCoords = 0;
+    Object.keys(comps).forEach(function(r){ if (comps[r].x || comps[r].y) withCoords++; });
+    return {
+      comp: comps, nets: nets, tp: tp,
+      count: {comps: Object.keys(comps).length, nets: Object.keys(nets).length, pins: pinCount},
+      hasCoords: withCoords > 0,
+      units: 'mil',
+      unitNote: 'الإحداثيات في الملف بالبوصة، اتحولت لـ mil.',
+      format: 'BVR نصي (BVRAW_FORMAT_1)'
+    };
+  }
+  return {detect:detect, parse:parse};
+})();
+
 /* GENCAD boardview parser + net analysis. Runs fully in the browser. */
 window.hasToken = function(text, token){
   var t = String(token == null ? '' : token).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -259,7 +331,8 @@ window.BVLib = (function(){
   // identify a non-GENCAD boardview so we can say honestly what it is
   var FORMATS = {
     read: ['GENCAD نصي (.cad، .txt) — مقروء ومتحقق على ملفات حقيقية',
-           'BRDOUT / Great Guo نصي (.GR وغيرها) — مقروء ومتحقق على ملفات حقيقية'],
+           'BRDOUT / Great Guo نصي (.GR و .brd نصي) — مقروء ومتحقق على ملفات حقيقية',
+           'BVR نصي (BVRAW_FORMAT_1) — مقروء ومتحقق على ملف حقيقي'],
     notRead: ['TestLink (.tvw) — ثنائي بنصوص مشفّرة؛ بنشخّصه وبنقول إنه مش مقروء',
               'Landrex (.pcb / .bdv) — ثنائي، مش مقروء لسه',
               'FZ (.fz / .fz2) — ثنائي، مش مقروء لسه',
@@ -279,10 +352,19 @@ window.BVLib = (function(){
     for (var i = 0; i < lim; i++) head += String.fromCharCode(bytes[i]);
     if (head.indexOf('$HEADER') >= 0) return {kind:'GENCAD', text:decodeText(bytes)};
     if (head.indexOf('SILKSCREEN_TOP') >= 0 || head.indexOf('SILKSCREEN_BOTTOM') >= 0) return {kind:'TestLink (.tvw، ثنائي)', text:''};
+    if (head.indexOf('BVRAW_FORMAT') >= 0){
+      var full2 = decodeText(bytes);
+      if (full2.indexOf('<<Pin>>') >= 0) return {kind:'BVR نصي (BVRAW_FORMAT_1)', text:full2};
+    }
     if (head.indexOf('BRDOUT:') >= 0){
       var full = decodeText(bytes);
       if (full.indexOf('PARTS:') >= 0 && full.indexOf('PINS:') >= 0) return {kind:'BRDOUT / Great Guo (نص)', text:full};
     }
+    /* بصمات ثنائية اتأكدنا منها على ملفات حقيقية (مش تخمين من الامتداد) */
+    if (head.indexOf('Standard Jet DB') >= 0) return {kind:'BV (قاعدة بيانات Jet/Access، ثنائي)', text:''};
+    if (head.indexOf('CDevice') >= 0) return {kind:'CST (ثنائي)', text:''};
+    if (bytes[0] === 0x04 && bytes[1] === 0x15 && bytes[2] === 0x13) return {kind:'Allegro (.brd ثنائي)', text:''};
+    if (bytes[0] === 0x13 && bytes[1] === 0x4F) return {kind:'TestLink (.tvw، ثنائي)', text:''};
     var printable = 0, n = Math.min(bytes.length, 4096);
     for (var j = 0; j < n; j++){ var b = bytes[j]; if (b === 9 || b === 10 || b === 13 || (b >= 32 && b < 127) || b >= 160) printable++; }
     if (n && printable / n > 0.9) return {kind:'نص غير معروف', text:decodeText(bytes)};
