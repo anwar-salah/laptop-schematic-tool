@@ -1004,7 +1004,7 @@ window.MEAS = (function(){
     if (!items.length){
       var e = document.createElement('div');
       e.className = 'mpEmpty';
-      e.textContent = 'لسه ما فيه قياسات. حمّل المخطط PDF الأول، وبعده البوردفيو لو موجود — وبعدها كارت «الخطوة التالية» بيظهر وتسجّل منه القراءة.';
+      e.textContent = 'لسه ما فيه قياسات. القياس بيتسجّل بعد ما تحمّل المخطط PDF أو البوردفيو — من غير ملف مفيش نقاط قياس، بس تسلسل عام للمراحل.';
       host.appendChild(e);
       return;
     }
