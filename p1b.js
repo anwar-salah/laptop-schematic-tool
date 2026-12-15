@@ -42,15 +42,15 @@ window.WORKSHOP = (function(){
   }
 
   /* --- comparison --- */
-  function compare(known, faulty, lo, hi){
+  function compare(known, faulty, type){
     var k = parseFloat(String(known).replace(',', '.')), f = parseFloat(String(faulty).replace(',', '.'));
     if (isNaN(k) || isNaN(f)) return null;
     var diff = +(f - k).toFixed(3);
-    var pct = k !== 0 ? +((diff / k) * 100).toFixed(1) : null;
-    var same = (Math.abs(diff) <= 0.05);
-    var verdict = same ? 'نفس القيمة تقريبًا' : (Math.abs(diff) >= 0.3 ? 'فرق كبير — النت ده مشتبه' : 'فرق صغير — راقبه');
-    var inRange = (lo != null && hi != null) ? (f >= lo && f <= hi) : null;
-    return {known:k, faulty:f, diff:diff, pct:pct, same:same, verdict:verdict, inRange:inRange};
+    var pct = k ? +((diff / k) * 100).toFixed(1) : null;
+    var lim = type === 'ohm' ? 30 : type === 'diode' ? 10 : 5;   // % limits per measurement type
+    var same = pct === null ? diff === 0 : Math.abs(pct) <= lim;
+    return {known:k, faulty:f, diff:diff, pct:pct, same:same, limit:lim,
+            verdict: same ? 'قريب من السليم' : (diff < 0 ? 'أقل من السليم' : 'أعلى من السليم')};
   }
 
   /* --- injection helper: computed from the rail's own data, never a guess --- */
@@ -301,14 +301,19 @@ window.WORKSHOP = (function(){
     /* 2. comparison */
     var d2 = card('2. مقارنة: بورد سليم مقابل البورد المعطوب', false);
     var b2 = el('div');
-    var knownIn = input('قراءة البورد السليم (V)', '', '150px');
-    var faultyIn = input('قراءة البورد المعطوب (V)', '', '150px');
+    var knownIn = input('قراءة البورد السليم', '', '150px');
+    var faultyIn = input('قراءة البورد المعطوب', '', '150px');
+    var typeSel = document.createElement('select');
+    typeSel.style.cssText = 'padding:7px 10px;border-radius:8px;background:#0c1116;color:var(--ink);border:1px solid var(--line)';
+    [['v','جهد V (±5%)'],['diode','ديود (±10%)'],['ohm','مقاومة Ω (±30%)']].forEach(function(o){
+      var op = document.createElement('option'); op.value = o[0]; op.textContent = o[1]; typeSel.appendChild(op);
+    });
     var m2 = msg(b2);
-    b2.appendChild(row([knownIn, faultyIn, button('قارن', true, function(){
-      var r = compare(knownIn.value, faultyIn.value);
+    b2.appendChild(row([knownIn, faultyIn, typeSel, button('قارن', true, function(){
+      var r = compare(knownIn.value, faultyIn.value, typeSel.value);
       if (!r){ m2.textContent = 'اكتب الرقمين الأول.'; m2.style.color = '#f87171'; return; }
-      m2.textContent = 'الفرق: ' + r.diff + ' V' + (r.pct != null ? (' (' + r.pct + '%)') : '') + ' — ' + r.verdict
-        + (r.inRange === null ? '' : (r.inRange ? ' · قراءة المعطوب جوه المدى المتوقع' : ' · قراءة المعطوب بره المدى المتوقع'));
+      m2.textContent = 'الفرق: ' + r.diff + (r.pct != null ? (' (' + r.pct + '%)') : '') + ' — ' + r.verdict
+        + ' · حد النوع ده ±' + r.limit + '%';
       m2.style.color = r.same ? '#34d399' : '#f87171';
     })]));
     d2.appendChild(b2);
@@ -362,6 +367,43 @@ window.WORKSHOP = (function(){
     })]));
     d4.appendChild(b4);
     host.appendChild(d4);
+
+    /* 5. backup / restore (never includes API keys) */
+    var d5 = card('5. نسخة احتياطية واستعادة (بدون مفاتيح)', false);
+    var b5 = el('div');
+    var SAFE = /^schematic_(?!ai_|gemini_)/;
+    var m5 = msg(b5);
+    var fi = document.createElement('input');
+    fi.type = 'file'; fi.accept = '.json';
+    fi.style.cssText = 'font-size:12px;color:var(--muted)';
+    fi.onchange = function(){
+      var f0 = fi.files && fi.files[0];
+      if (!f0) return;
+      f0.text().then(function(t){
+        var o = JSON.parse(t), n = 0;
+        Object.keys(o).forEach(function(k){ if (SAFE.test(k)){ localStorage.setItem(k, o[k]); n++; } });
+        m5.textContent = 'اترجّع ' + n + ' مفتاح — الصفحة هتعيد التحميل.';
+        m5.style.color = '#34d399';
+        setTimeout(function(){ location.reload(); }, 900);
+      }).catch(function(e){ m5.textContent = 'الملف مش JSON سليم: ' + e.message; m5.style.color = '#f87171'; });
+    };
+    b5.appendChild(row([
+      button('نسخة احتياطية', true, function(){
+        var o = {};
+        Object.keys(localStorage).forEach(function(k){ if (SAFE.test(k)) o[k] = localStorage.getItem(k); });
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([JSON.stringify(o)], {type:'application/json'}));
+        a.download = 'workshop-backup-' + stamp().replace(/[: ]/g,'-') + '.json';
+        document.body.appendChild(a); a.click();
+        setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 1200);
+        m5.textContent = 'اتعملت نسخة بـ ' + Object.keys(o).length + ' مفتاح (من غير أي مفتاح API).';
+        m5.style.color = '#34d399';
+      }),
+      fi
+    ]));
+    b5.appendChild(m5);
+    d5.appendChild(b5);
+    host.appendChild(d5);
   }
 
   function refresh(ctx){
@@ -375,7 +417,17 @@ window.WORKSHOP = (function(){
       if (ctx.suspects) CTX.suspects = ctx.suspects;
     }
     var host = document.getElementById('workshop');
-    if (host) render(host);
+    if (!host) return;
+    /* keep whatever he already typed in the log form */
+    var keep = [];
+    try {
+      keep = Array.prototype.slice.call(host.querySelectorAll('input')).map(function(i){ return i.value; });
+    } catch(e){ keep = []; }
+    render(host);
+    if (keep.length){
+      var now = host.querySelectorAll('input');
+      for (var i=0;i<keep.length && i<now.length;i++){ if (keep[i]) now[i].value = keep[i]; }
+    }
   }
 
   return {refresh:refresh, addEntry:addEntry, entries:entries, commonFaults:commonFaults, compare:compare,
@@ -433,9 +485,12 @@ window.BOARD = (function(){
     var ctx = canvas.getContext('2d');
     var W = canvas.width, H = canvas.height;
     var pad = 24;
+    var side = canvas.side || 'T';
     var s = Math.min((W - pad*2) / bb.w, (H - pad*2) / bb.h) * view.zoom;
-    function px(x){ return pad + (x - bb.x0) * s + view.ox; }
-    function py(y){ return pad + (y - bb.y0) * s + view.oy; }
+    function bx(x){ return pad + (side === 'B' ? bb.x1 - x : x - bb.x0) * s; }
+    function by(y){ return H - pad - (y - bb.y0) * s; }
+    function px(x){ return bx(x) + view.ox; }
+    function py(y){ return by(y) + view.oy; }
 
     ctx.fillStyle = '#07090c';
     ctx.fillRect(0, 0, W, H);
@@ -444,7 +499,7 @@ window.BOARD = (function(){
     ctx.strokeStyle = '#2b3644';
     ctx.lineWidth = 1.5;
     ctx.setLineDash([6, 4]);
-    ctx.strokeRect(px(bb.x0), py(bb.y0), bb.w * s, bb.h * s);
+    ctx.strokeRect(Math.min(px(bb.x0), px(bb.x1)), py(bb.y1), bb.w * s, bb.h * s);
     ctx.setLineDash([]);
 
     var refs = Object.keys(bv.comp);
@@ -452,12 +507,14 @@ window.BOARD = (function(){
     refs.forEach(function(ref){
       var c = bv.comp[ref];
       if (c.x == null) return;
+      if ((c.l === 'B' ? 'B' : 'T') !== side) return;
       var x = px(c.x), y = py(c.y);
       ctx.fillStyle = c.l === 'B' ? '#8a6a20' : '#2f4d5e';
       ctx.fillRect(x - 1, y - 1, 2, 2);
     });
 
     (bv.tp || []).forEach(function(t){
+      if ((t.l === 'B' ? 'B' : 'T') !== side) return;
       var x = px(t.x), y = py(t.y);
       ctx.strokeStyle = '#3f6f8f';
       ctx.lineWidth = 1;
