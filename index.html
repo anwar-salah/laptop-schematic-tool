@@ -123,7 +123,8 @@
 </aside>
 <header><h1>فاحص المخططات <span>PDF + بوردفيو · كل الحساب في المتصفح · أوفلاين</span></h1></header>
 <main>
-  <div class="card">
+  <div id="viewBench">
+  <div class="card" id="filecard">
     <div class="drops">
       <div class="drop" id="dropPdf">
         <b>1. ملف المخطط (PDF)</b>
@@ -161,6 +162,8 @@
   <div id="out"></div>
   <div id="probeCard" hidden></div>
   <div id="ctxMenu" hidden></div>
+  </div>
+  <div id="viewSettings" hidden></div>
   <div id="stateline"><span id="stateText">جاهز</span><button id="undoBtn" title="تراجع عن آخر تغيير">↶ تراجع</button></div>
   <aside id="drawer" hidden>
     <div style="display:flex;gap:8px;justify-content:space-between;align-items:center;margin-bottom:8px">
@@ -180,8 +183,8 @@ document.head.appendChild(s);})();
 </script>
 <script src="p1.js"></script>
 <script src="p1b.js"></script>
-<script src="p5a.js"></script>
-<script src="p5b.js"></script>
-<script src="p5c.js"></script>
+<script src="p6a.js"></script>
+<script src="p6b.js"></script>
+<script src="p6c.js"></script>
 </body>
 </html>
