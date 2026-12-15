@@ -576,6 +576,13 @@
     }
     function markersFor(){
       var out = [], step = S.__step;
+      if (S.__stageView && S.__stageView.length){
+        S.__stageView.forEach(function(pt, i){
+          out.push({x:pt.x, y:pt.y, side:pt.side || 'T', state:(i === 0 ? 'cur' : 'next'), rank:(i + 1),
+                    label:(pt.name || pt.ref || '') + (pt.expected ? (' · ' + pt.expected) : '')});
+        });
+        return out;
+      }
       if (!S.bv || !step) return out;
       var cur = step.ref ? ptCoord(step.ref) : null;
       if (!cur && step.net){
@@ -1858,7 +1865,7 @@
     disc.style.cssText = 'border:1px solid #6b5320;background:#1d1a10;border-radius:8px;padding:8px 10px;margin-top:6px;font-size:12.5px;color:#e8d9b5';
     disc.textContent = 'ملفاتك وقراءاتك بتفضل في المتصفح — مفيش رفع تلقائي. كل زر من أزرار الموديل بيبعت النص المكتوب جنبه للمزوّد المختار بس، وأول مرة في كل جلسة بيظهرلك إيه اللي هيطلع وموافقة أو إلغاء.';
     host.appendChild(disc);
-    host.appendChild(el('div','muted','الاتصالات بتتخزن في المتصفح ده بس، وكل اتصال بيتبعت لمزوّده هو. ما فيه مفتاح مضمّن في الأداة، وكل حاجة تانية شغالة من غيره.'));
+    host.appendChild(el('div','muted','الاتصالات بتتخزن في المتصفح ده بس، وكل اتصال بيتبعت لمزوّده هو. ما فيه مفتاح مضمّن في الأداة، وكل حاجة تانية شغالة من غيره. مفتاح كل مزوّد منفصل: مفتاح Llama مش هو مفتاح Gemini، وكل اتصال بيتحفظ بمفتاحه لوحده.'));
 
     var sends = el('details');
     sends.style.marginTop = '8px';
@@ -1891,6 +1898,12 @@
     });
     sel.addEventListener('change', function(){ window.AI.setActive(sel.value); renderAiCard(); });
     r1.appendChild(sel);
+    r1.appendChild(btn('+ Llama (OpenRouter/Groq/Together)', false, function(){
+      window.AI.saveConn({label:'Llama', provider:'openai', baseUrl:'https://openrouter.ai/api/v1',
+                          key:'', model:'meta-llama/llama-3.3-70b-instruct'});
+      setAiOut('اتصال Llama اتضاف — حط مفتاح OpenRouter (أو غيّر العنوان لـ Groq/Together) واضغط حفظ الاتصال. مفتاح Llama منفصل تمامًا عن مفتاح Gemini.');
+      renderAiCard();
+    }));
     r1.appendChild(btn('+ اتصال جديد', false, function(){
       window.AI.saveConn({label:'اتصال جديد', provider:'openai', baseUrl:'https://api.openai.com/v1', key:'', model:''});
       setAiOut('اتصال جديد اتضاف — املأ بياناته واحفظه.');
@@ -2533,6 +2546,46 @@
     if (window.__updateStuck){ try { window.__updateStuck(true); } catch(e){} }
   }
 
+  /* نقاط المرحلة: نقطة قياس النت + الرجل المسمّاة + نقطة الفصل */
+  function stagePoints(r){
+    var out = [], seen = {};
+    if (!S.bv || !r || !r.net) return out;
+    function add(p){
+      if (!p || p.x == null) return;
+      var k = (p.ref || p.name || '') + '|' + (p.pin || '');
+      if (seen[k]) return;
+      seen[k] = 1;
+      out.push(p);
+    }
+    var mp = null;
+    try { mp = window.BVLib.measurePoint(S.bv, r.net); } catch(e){ mp = null; }
+    if (mp){
+      add({name:(mp.kind === 'testpoint' ? mp.name : (mp.ref + (mp.pin ? (':' + mp.pin) : ''))),
+           ref:(mp.kind === 'testpoint' ? '' : mp.ref), pin:(mp.pin || ''),
+           net:r.net, side:(mp.side || ''), x:mp.x / 0.0254, y:mp.y / 0.0254,
+           expected:(r.lo + '–' + r.hi + ' V'), kind:(mp.kind === 'testpoint' ? 'نقطة قياس' : 'رجل مكوّن')});
+    }
+    var iso = isolationPoint(r.net);
+    if (iso){
+      var c = S.bv.comp[iso.ref];
+      if (c && c.x != null) add({name:iso.ref, ref:iso.ref, pin:iso.pin || '', net:r.net,
+        side:(c.l === 'B' ? 'B' : 'T'), x:c.x, y:c.y,
+        expected:(iso.what + (iso.value ? (' ' + iso.value) : '') + ' — 0Ω'), kind:'نقطة فصل'});
+    }
+    return out;
+  }
+
+  function markStagePoints(pts){
+    S.__stageView = pts && pts.length ? pts : null;
+    if (window.__redrawBoard) window.__redrawBoard();
+    if (pts && pts.length){
+      var cv = document.querySelector('#boardcard canvas');
+      if (cv && window.BOARD) { try { window.BOARD.focusOn(cv, S.bv, pts[0].x, pts[0].y, pts[0].side, 2.2); window.__redrawBoard(); } catch(e){} }
+      stateLine('عرضت ' + pts.length + ' نقطة على البورد لمرحلة ' + (pts[0].net || '') + '.');
+    }
+  }
+  window.__clearStageView = function(){ S.__stageView = null; if (window.__redrawBoard) window.__redrawBoard(); };
+
   function openStageDrawer(r){
     openDrawer('مرحلة: ' + r.stage.ar + (r.net ? (' — ' + r.net) : ''), function(body){
       if (!r.net){ body.appendChild(el('div','muted','مفيش نت معروف للمرحلة دي.')); return; }
@@ -2619,6 +2672,58 @@
         ilD.appendChild(el('div','muted', isoD.why));
         body.appendChild(ilD);
       }
+
+      /* جدول نقاط المرحلة + تعليمها على البورد */
+      var pts = stagePoints(r);
+      var pDet = document.createElement('details');
+      pDet.id = 'stagePointsBox';
+      pDet.style.cssText = 'margin:8px 0;border:1px solid var(--line);border-radius:8px;padding:6px 10px';
+      var pSum = document.createElement('summary');
+      pSum.style.cssText = 'cursor:pointer;font-weight:700;font-size:13px';
+      pSum.textContent = 'نقاط المرحلة — ' + (pts.length ? (pts.length + ' نقطة: ' + pts.map(function(p){ return p.name; }).join('، ')) : 'مفيش نقاط على البورد للمرحلة دي');
+      pDet.appendChild(pSum);
+      var pBody = el('div');
+      if (!pts.length){
+        pBody.appendChild(el('div','muted','المرحلة دي ملهاش نقطة على البورد اللي محمّل: مفيش نقطة قياس على النت، ومفيش رجل معروفة. استخدم البحث أو حمّل بوردفيو تاني.'));
+      } else {
+        var tb = el('table');
+        tb.innerHTML = '<thead><tr><th>النقطة</th><th>النت</th><th>المكوّن:الرجل</th><th>الوجه</th><th>المفروض</th><th></th></tr></thead>';
+        var tbody = el('tbody');
+        pts.forEach(function(pt, i){
+          var tr = el('tr');
+          tr.style.cursor = 'pointer';
+          tr.appendChild(el('td', null, pt.kind || ''));
+          tr.appendChild(el('td','mono', pt.net || ''));
+          tr.appendChild(el('td','mono', (pt.ref || '—') + (pt.pin ? (':' + pt.pin) : '')));
+          tr.appendChild(el('td', null, pt.side === 'B' ? 'BOTTOM' : (pt.side === 'T' ? 'TOP' : '—')));
+          tr.appendChild(el('td','mono', pt.expected || '—'));
+          var tdBtn = el('td');
+          var bC = el('button', null, 'ركّز');
+          bC.style.cssText = 'padding:3px 9px;border-radius:7px;border:1px solid var(--line);background:#141a21;color:var(--ink);font-size:12px;cursor:pointer';
+          bC.addEventListener('click', function(ev){
+            ev.stopPropagation();
+            var cv = document.querySelector('#boardcard canvas');
+            if (cv && window.BOARD){ try { window.BOARD.focusOn(cv, S.bv, pt.x, pt.y, pt.side, 2.6); window.__redrawBoard(); } catch(e){} }
+            stateLine('ركّزت على ' + (pt.name || pt.ref));
+          });
+          tdBtn.appendChild(bC);
+          tr.appendChild(tdBtn);
+          tr.addEventListener('click', function(){
+            var cv = document.querySelector('#boardcard canvas');
+            if (cv && window.BOARD){ try { window.BOARD.focusOn(cv, S.bv, pt.x, pt.y, pt.side, 2.6); window.__redrawBoard(); } catch(e){} }
+            stateLine('النقطة: ' + (pt.name || pt.ref) + ' — ' + (pt.expected || ''));
+          });
+          tbody.appendChild(tr);
+        });
+        tb.appendChild(tbody);
+        pBody.appendChild(tb);
+      }
+      pDet.appendChild(pBody);
+      body.appendChild(pDet);
+      var PKEY = 'schematic_stage_points_open_v1';
+      try { pDet.open = localStorage.getItem(PKEY) !== '0'; } catch(e){ pDet.open = true; }
+      pDet.addEventListener('toggle', function(){ try { localStorage.setItem(PKEY, pDet.open ? '1' : '0'); } catch(e){} });
+      try { markStagePoints(pts); } catch(e){}
       body.appendChild(el('div','muted','↑↓ تنقل · Enter خانة القراءة · Space «اتقاس» · اسحب الصف ترتّب · كليك يمين قائمة'));
 
       var list = el('div');
@@ -2950,7 +3055,7 @@
     var typing0 = t0 && (t0.tagName === 'INPUT' || t0.tagName === 'TEXTAREA' || t0.tagName === 'SELECT' || t0.isContentEditable);
     if (ev.key === 'Escape'){
       var dr = $('drawer');
-      if (dr && !dr.hidden){ dr.hidden = true; if (t0 && t0.blur) t0.blur(); return; }
+      if (dr && !dr.hidden){ dr.hidden = true; if (window.__clearStageView) window.__clearStageView(); if (t0 && t0.blur) t0.blur(); return; }
     }
     if ((ev.key === '/' && !typing0) || (String(ev.key).toLowerCase() === 'k' && (ev.ctrlKey || ev.metaKey))){
       ev.preventDefault();
