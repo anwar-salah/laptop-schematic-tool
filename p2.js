@@ -504,6 +504,10 @@ window.AI = (function(){
     });
     var n = pagesOf(lines).length;
     if (n > 40) out.appendChild(msg('عرضت أول 40 صفحة من أصل ' + n + ' صفحة.'));
+    if (S.__drawerNext){
+      S.__drawerNext = false;
+      try { openDrawer(q, function(body){ while (out.firstChild) body.appendChild(out.firstChild); }); } catch(e){}
+    }
   }
 
   // ---------------- net panel ----------------
@@ -812,7 +816,7 @@ window.AI = (function(){
       b.addEventListener('click', fn);
       return b;
     }
-    function redraw(){ window.BOARD.draw(cv, S.bv, S.current && S.bv.comp[S.current] ? S.current : '', function(ref){ if (ref){ $('q').value = ref; doSearch(); } }); }
+    function redraw(){ window.BOARD.draw(cv, S.bv, S.current && S.bv.comp[S.current] ? S.current : '', function(ref){ if (ref){ $('q').value = ref; S.__drawerNext = true; doSearch(); } }); }
     row.appendChild(b2('تكبير +', function(){ window.BOARD.zoomBy(1.25); redraw(); }, false));
     row.appendChild(b2('تصغير −', function(){ window.BOARD.zoomBy(0.8); redraw(); }, false));
     row.appendChild(b2('إعادة الضبط', function(){ window.BOARD.reset(); redraw(); }, false));
@@ -1461,8 +1465,9 @@ window.AI = (function(){
     var sumBox = el('div');
     sumBox.id = 'stuckSummary';
     host.appendChild(sumBox);
-    window.__updateStuck = function(){
+    window.__updateStuck = function(force){
       paintFlow();
+      try { renderNextCard(force); } catch(e){}
       sumBox.innerHTML = '';
       var all = window.MEAS.allPoints();
       var first = null;
@@ -1491,7 +1496,7 @@ window.AI = (function(){
           sus.forEach(function(s2, i){
             if (i) line.appendChild(document.createTextNode(' ← '));
             var t = el('span','tag click', s2.ref + (s2.pin ? ':' + s2.pin : ''));
-            t.addEventListener('click', function(){ if ($('q')) { $('q').value = s2.ref; doSearch(); } });
+            t.addEventListener('click', function(){ if ($('q')) { $('q').value = s2.ref; S.__drawerNext = true; doSearch(); } });
             line.appendChild(t);
           });
           box.appendChild(line);
@@ -1501,6 +1506,7 @@ window.AI = (function(){
       sumBox.appendChild(box);
     };
     window.__updateStuck();
+    try { renderNextCard(true); } catch(e){}
     renderBoardCard();
     var built = buildStages();
     var rows = built.rows;
@@ -1508,7 +1514,7 @@ window.AI = (function(){
     var flowHost = el('div');
     flowHost.id = 'powerflow';
     host.appendChild(flowHost);
-    setTimeout(paintFlow, 0);
+    setTimeout(function(){ paintFlow(); try { renderNextCard(true); } catch(e){} }, 0);
 
     // model rows (if any) merged in by net/rail name
     if (S.aiStages && S.aiStages.length){
@@ -2132,6 +2138,308 @@ window.AI = (function(){
   hookDrop('dropBv','fileBv', loadBv);
   $('go').addEventListener('click', doSearch);
   $('q').addEventListener('keydown', function(e){ if (e.key === 'Enter') doSearch(); });
+
+  /* ===== وضع القياس: كارت «الخطوة التالية» + مسار العطل + لوحة المفاتيح + الصوت ===== */
+  var SKIP = {};      // stageKey -> true: اتخطّت، ولسه «ما اتقاستش»
+  var UNDO = [];      // [{key, prev}]
+
+  function tone(ok){
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!tone.ac) tone.ac = new AC();
+      var ac = tone.ac;
+      var o = ac.createOscillator(), g = ac.createGain();
+      o.connect(g); g.connect(ac.destination);
+      o.type = 'sine';
+      o.frequency.value = ok ? 880 : 200;
+      var t0 = ac.currentTime;
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(0.14, t0 + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + (ok ? 0.15 : 0.34));
+      o.start(t0); o.stop(t0 + (ok ? 0.18 : 0.36));
+    } catch(e){}
+  }
+
+  function stagePt(r){ return window.MEAS.getPoint(pKey(r.net, '', r.stage.key, r.stage.ar)) || {}; }
+
+  function stageVerdict(r){
+    if (SKIP[r.stage.key]) return 'skipped';
+    var pt = stagePt(r);
+    if (pt.state === 'missing') return 'fail';
+    if (pt.state === 'present') return 'pass';
+    if (pt.state === 'value'){
+      var v = parseFloat(String(pt.value).replace(',', '.'));
+      if (!isNaN(v)) return (v >= r.lo && v <= r.hi) ? 'pass' : 'fail';
+    }
+    return 'todo';
+  }
+
+  function inRange(step, val){
+    var v = parseFloat(String(val).replace(',', '.'));
+    if (isNaN(v) || !step.stage) return null;
+    if (step.stage.lo == null) return null;
+    return (v >= step.stage.lo && v <= step.stage.hi);
+  }
+
+  function computeStep(){
+    var rows = S.__rows || [];
+    if (!rows.length) return null;
+    var i, r;
+    for (i = 0; i < rows.length; i++){
+      r = rows[i];
+      if (SKIP[r.stage.key]) continue;
+      if (stageVerdict(r) !== 'fail') continue;
+      var items = [];
+      if (S.bv && r.net){ try { items = window.FAULT.rank(S.bv, S.pinNet, r.net).slice(0, 12); } catch(e){ items = []; } }
+      var done = 0, left = 0;
+      for (var j = 0; j < items.length; j++){
+        var it = items[j];
+        var k = pKey(r.net, it.ref, it.pin || '');
+        var p = window.MEAS.getPoint(k) || {};
+        if (p.state){ done++; continue; }
+        left++;
+        var comp = (S.bv && S.bv.comp[it.ref]) || {};
+        return {kind:'suspect', stage:r, idx:i, net:r.net, ref:it.ref, pin:it.pin || '',
+                side:comp.l || '', part:comp.v || '', expected:it.expected || '', expSrc:it.expSrc || '',
+                why:it.why || '', key:k, done:done, total:items.length};
+      }
+      if (!items.length){
+        return {kind:'stage-only', stage:r, idx:i, net:r.net, ref:'', pin:'', side:'',
+                expected:r.lo + '–' + r.hi + ' V', expSrc:r.rangeSrc || 'generic', key:pKey(r.net, '', r.stage.key, r.stage.ar)};
+      }
+      return {kind:'stage-clear', stage:r, idx:i, net:r.net, ref:'', pin:'', side:'',
+              expected:'', expSrc:'', why:'كل المشتبهين (' + items.length + ') اتقاسوا ومفيش واحد منهم باين عيب. راجع القياسات، أو اقلب البورد، أو سجّل «مش موجود» على المرحلة نفسها لو النت غايب.',
+              key:pKey(r.net, '', r.stage.key, r.stage.ar)};
+    }
+    for (i = 0; i < rows.length; i++){
+      r = rows[i];
+      if (SKIP[r.stage.key]) continue;
+      if (stageVerdict(r) !== 'todo') continue;
+      var mp = r.mp || {};
+      return {kind:'stage', stage:r, idx:i, net:r.net,
+              ref:(mp.kind === 'testpoint' ? mp.name : (mp.ref || '')),
+              pin:mp.pin || '', side:mp.side || '',
+              expected:r.lo + '–' + r.hi + ' V', expSrc:r.rangeSrc || 'generic',
+              why:r.stage.gen, key:pKey(r.net, '', r.stage.key, r.stage.ar)};
+    }
+    return null;
+  }
+
+  function pathLine(rows, step){
+    var bar = el('div');
+    bar.style.cssText = 'display:flex;gap:4px;align-items:center;flex-wrap:wrap;direction:rtl;margin-bottom:8px';
+    var sym = {pass:'✓', fail:'✗', skipped:'–', todo:'○'};
+    rows.forEach(function(r, i){
+      var v = stageVerdict(r);
+      var chip = el('button');
+      chip.style.cssText = 'padding:4px 8px;border-radius:8px;font-size:12px;font-weight:700;cursor:pointer;border:1px solid;background:#0f141a;'
+        + (v === 'pass' ? 'border-color:#1f6b45;color:#34d399'
+          : v === 'fail' ? 'border-color:#8d3a34;color:#f87171'
+          : v === 'skipped' ? 'border-color:#4a5563;color:#93a1b0'
+          : 'border-color:#2b3644;color:#93a1b0');
+      if (step && step.idx === i) chip.style.boxShadow = '0 0 0 2px rgba(248,180,0,.5)';
+      chip.textContent = sym[v] + ' ' + r.stage.ar;
+      chip.title = v === 'pass' ? 'عدّى' : v === 'fail' ? 'واقف' : v === 'skipped' ? 'اتخطّت — لسه ما اتقاستش' : 'لسه ما اتقاسش';
+      chip.addEventListener('click', function(){ openStageDrawer(r); });
+      bar.appendChild(chip);
+      if (i < rows.length - 1){
+        var a = el('span', null, '←');
+        a.style.cssText = 'color:#39424d;font-weight:700';
+        bar.appendChild(a);
+      }
+    });
+    return bar;
+  }
+
+  function sideBadge(side){
+    var s = String(side || '').toUpperCase();
+    var t = el('span', 'tag', s === 'B' ? 'BOTTOM' : (s === 'T' ? 'TOP' : 'الوجه مش معروف'));
+    t.style.cssText = 'margin-inline-start:6px;font-weight:700;' + (s === 'B' ? 'border-color:#6b5320;color:#e8d9b5' : '');
+    return t;
+  }
+
+  function rec(step, state, val){
+    var pt = window.MEAS.getPoint(step.key) || {};
+    UNDO.push({key:step.key, prev: pt.state ? JSON.parse(JSON.stringify(pt)) : null});
+    if (UNDO.length > 80) UNDO.shift();
+    var np = {state:state, net:step.net, ref:step.ref, pin:step.pin, at:Date.now()};
+    if (pt.kind) np.kind = pt.kind; else np.kind = 'V';
+    np.unit = window.MEAS.unitFor(np.kind);
+    if (pt.expected){ np.expected = pt.expected; np.expectedSrc = pt.expectedSrc; }
+    else if (step.expected){ np.expected = step.expected; np.expectedSrc = step.expSrc; }
+    if (step.stage) np.stageKey = step.stage.stage.key;
+    if (val !== undefined) np.value = val;
+    window.MEAS.setPoint(step.key, np);
+    var ok = state === 'present' ? true : (state === 'missing' ? false : (inRange(step, val) === false ? false : true));
+    tone(ok);
+    if (window.__updateStuck){ try { window.__updateStuck(true); } catch(e){} }
+  }
+
+  function undoLast(){
+    var last = UNDO.pop();
+    if (!last){ flash('مفيش حاجة أتراجع عنها.'); return; }
+    window.MEAS.setPoint(last.key, last.prev || {});
+    tone(true);
+    if (window.__updateStuck){ try { window.__updateStuck(true); } catch(e){} }
+  }
+
+  var flashMsg = '';
+  function flash(t){ flashMsg = t; var f = $('nextFlash'); if (f) f.textContent = t; }
+
+  function skipStage(step){
+    if (!step || !step.stage) return;
+    SKIP[step.stage.stage.key] = true;
+    flash('اتخطّت ' + step.stage.stage.ar + ' — لسه محسوبة «ما اتقاستش»، مش سليمة.');
+    if (window.__updateStuck){ try { window.__updateStuck(true); } catch(e){} }
+  }
+
+  function openStageDrawer(r){
+    openDrawer('مرحلة: ' + r.stage.ar + (r.net ? (' — ' + r.net) : ''), function(body){
+      var box = el('div');
+      if (!r.net){ box.appendChild(el('div','muted','مفيش نت معروف للمرحلة دي.')); body.appendChild(box); return; }
+      var items = (S.bv ? window.FAULT.rank(S.bv, S.pinNet, r.net).slice(0, 12) : []);
+      box.appendChild(el('div','muted','المفروض: ' + r.lo + '–' + r.hi + ' V · المصدر: ' + (r.rangeSrc === 'file' ? 'من اسم النت في الملف' : 'تقدير عام')));
+      items.forEach(function(it, i){
+        var line = el('div');
+        line.style.cssText = 'padding:6px 0;border-bottom:1px solid var(--line);font-size:13px';
+        line.appendChild(el('b', null, (i+1) + '. ' + it.ref + (it.pin ? (':' + it.pin) : '')));
+        line.appendChild(el('span','muted',' — ' + it.ar + (it.value ? (' · ' + it.value) : '')));
+        if (it.expected) line.appendChild(el('div','muted','المفروض: ' + it.expected));
+        box.appendChild(line);
+      });
+      if (!items.length) box.appendChild(el('div','muted','مفيش عناصر على النت ده في البوردفيو.'));
+      body.appendChild(box);
+    });
+  }
+
+  function openDrawer(title, buildFn){
+    var d = $('drawer');
+    if (!d) return;
+    d.hidden = false;
+    var t = $('drawerTitle'); if (t) t.textContent = title || '';
+    var b = $('drawerBody'); if (!b) return;
+    b.innerHTML = '';
+    buildFn(b);
+  }
+
+  function renderNextCard(force){
+    var host = $('nextcard');
+    if (!host) return;
+    var rows = S.__rows || [];
+    if (!rows.length){ host.hidden = true; host.innerHTML = ''; return; }
+    // ما نعيدش بناء الكارت وإحنا بنكتب جواه
+    if (!force && host.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
+    host.hidden = false;
+    host.innerHTML = '';
+    var step = computeStep();
+    S.__step = step;
+    host.appendChild(pathLine(rows, step));
+
+    if (!step){
+      var done = el('div');
+      done.style.cssText = 'border:1px solid #1f6b45;background:#0d2018;border-radius:9px;padding:10px 12px;font-size:14px;color:#34d399;font-weight:700';
+      done.textContent = 'كل المراحل عدّت بالقياسات اللي مسجّلة. لو الجهاز لسه بايظ، العيب مش في تسلسل البور — التالي: راجع الموديل أو اقلب البورد على المشتبهين.';
+      host.appendChild(done);
+      return;
+    }
+
+    var box = el('div');
+    box.style.cssText = 'border:1px solid #2a4a63;background:#0f2030;border-radius:10px;padding:10px 12px';
+    var h1 = el('div');
+    h1.style.cssText = 'font-size:15px;font-weight:700;margin-bottom:3px;unicode-bidi:isolate';
+    h1.textContent = step.stage.stage.ar + (step.net ? (' · ' + step.net) : '');
+    box.appendChild(h1);
+
+    if (step.ref || step.pin){
+      var h2 = el('div');
+      h2.style.cssText = 'font-size:14px;margin-bottom:3px;unicode-bidi:isolate';
+      h2.appendChild(el('b', null, step.ref || '—'));
+      if (step.pin) h2.appendChild(el('span','muted',' رجل ' + step.pin));
+      if (step.part) h2.appendChild(el('span','muted',' · ' + step.part));
+      h2.appendChild(sideBadge(step.side));
+      box.appendChild(h2);
+    } else {
+      box.appendChild(el('div','muted','نقطة القياس من الملف: ' + (step.net || 'مش معروفة')));
+    }
+
+    var exp = el('div');
+    exp.style.cssText = 'font-size:13px;margin-bottom:6px';
+    exp.appendChild(el('span','muted','المفروض: '));
+    exp.appendChild(el('b', null, step.expected || 'مش معروف'));
+    if (step.expSrc){
+      var srcT = el('span','tag', step.expSrc === 'file' ? 'من الملف' : (step.expSrc === 'datasheet' ? 'داتاشيت' : (step.expSrc === 'model' ? 'تقدير موديل' : 'تقدير عام')));
+      srcT.style.marginInlineStart = '6px';
+      exp.appendChild(srcT);
+    }
+    box.appendChild(exp);
+
+    var rowIn = el('div');
+    rowIn.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center';
+    var inp = el('input');
+    inp.id = 'nextInput';
+    inp.type = 'text';
+    inp.placeholder = 'قراءتك';
+    inp.autocomplete = 'off';
+    inp.style.cssText = 'width:110px;padding:7px 9px;font-family:Consolas,monospace;direction:ltr;font-size:14px;background:#0c1116;color:var(--ink);border:1px solid var(--line);border-radius:8px';
+    var saved = window.MEAS.getPoint(step.key);
+    if (saved && saved.value) inp.value = saved.value;
+    function mk(label, fn, primary){
+      var b = el('button', null, label);
+      b.style.cssText = 'padding:8px 12px;border-radius:8px;font-size:13px;font-weight:700;cursor:pointer;'
+        + (primary ? 'border:0;background:var(--brand);color:#fff' : 'border:1px solid var(--line);background:#141a21;color:var(--ink)');
+      b.addEventListener('click', fn);
+      return b;
+    }
+    function commitValue(){
+      var v = inp.value.trim();
+      if (!v){ flash('اكتب القراءة الأول، أو اضغط «موجود» / «تخطي».'); inp.focus(); return; }
+      rec(step, 'value', v);
+    }
+    rowIn.appendChild(inp);
+    rowIn.appendChild(mk('سجّل (Enter)', commitValue, true));
+    rowIn.appendChild(mk('موجود (P)', function(){ rec(step, 'present'); }));
+    rowIn.appendChild(mk('مش موجود', function(){ rec(step, 'missing'); }));
+    rowIn.appendChild(mk('تخطي (S)', function(){ skipStage(step); }));
+    rowIn.appendChild(mk('تراجع (Z)', undoLast));
+    inp.addEventListener('keydown', function(ev){
+      if (ev.key === 'Enter'){ ev.preventDefault(); commitValue(); }
+      if (ev.key === 'Escape'){ inp.blur(); }
+    });
+    box.appendChild(rowIn);
+
+    if (step.why){
+      var why = el('div','muted');
+      why.style.cssText = 'font-size:12.5px;margin-top:6px';
+      why.textContent = step.why;
+      box.appendChild(why);
+    }
+    if (step.kind === 'suspect'){
+      box.appendChild(el('div','muted','مشتبه ' + (step.done + 1) + ' من ' + step.total + ' على النت ده — مرتّبين من الملف، مش من قياسك.'));
+    }
+    var fl = el('div');
+    fl.id = 'nextFlash';
+    fl.style.cssText = 'font-size:12.5px;margin-top:6px;color:#e8d9b5;min-height:16px';
+    fl.textContent = flashMsg;
+    box.appendChild(fl);
+    host.appendChild(box);
+
+    if (window.BOARD && S.bv && step.net) window.BOARD.setFocusPoint && window.BOARD.setFocusPoint(step);
+  }
+
+  document.addEventListener('keydown', function(ev){
+    var step = S.__step;
+    if (!step) return;
+    var t = ev.target;
+    var typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+    if (typing && !(t.id === 'nextInput')) return;
+    var k = String(ev.key || '').toLowerCase();
+    if (ev.key === 'Enter' && t && t.id === 'nextInput') return; // الكارت بيعالجه لوحده
+    if (ev.key === 'Enter'){ ev.preventDefault(); var i2 = $('nextInput'); if (i2){ i2.focus(); } return; }
+    if (k === 'p'){ ev.preventDefault(); rec(step, 'present'); }
+    else if (k === 's'){ ev.preventDefault(); skipStage(step); }
+    else if (k === 'z'){ ev.preventDefault(); undoLast(); }
+  });
 
   function showErr(err){ setStatus('فشل التحميل: ' + esc(err && err.message ? err.message : err)); $('barwrap').hidden = true; }
 })();
