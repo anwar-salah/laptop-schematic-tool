@@ -166,6 +166,80 @@ window.WORKSHOP = (function(){
 
   var CTX = {model:'', readings:[], bv:null, stuckNet:'', expected:'', stuckStage:'', suspects:[]};
   var UI = null;
+  var LIB_KEY = 'schematic_reflib_v1';
+  function libRead(){ try { var o = JSON.parse(localStorage.getItem(LIB_KEY) || '{}'); return (o && typeof o === 'object') ? o : {}; } catch(e){ return {}; } }
+  function libWrite(o){ try { localStorage.setItem(LIB_KEY, JSON.stringify(o)); } catch(e){} }
+  /* رقم البورد مش اسم الملف: LA-G891P / NM-C101 / LA-D704P */
+  function boardNoFrom(txt){
+    var m = String(txt || '').match(/(LA-[A-Z0-9]{3,7}|NM-[A-Z0-9]{3,7}|[A-Z]{2,4}-[A-Z0-9]{3,6})/i);
+    return m ? m[0].toUpperCase() : '';
+  }
+  function libBoardNo(){
+    var typed = UI && UI.board ? String(UI.board.value || '').trim() : '';
+    if (typed) return boardNoFrom(typed) || typed.toUpperCase();
+    return boardNoFrom(CTX.model || '');
+  }
+  function libSave(){
+    var key = libBoardNo();
+    var m = UI && UI.libMsg;
+    if (!key){ if (m){ m.textContent = 'اكتب رقم البورد الأول (مثال: LA-G891P).'; m.style.color = '#f87171'; } return; }
+    var rd = liveReadings();
+    if (!rd.length){ if (m){ m.textContent = 'مفيش قياسات مسجّلة تحفظها.'; m.style.color = '#f87171'; } return; }
+    var lib = libRead();
+    var e = lib[key] || {board:key, readings:[], at:0, model:''};
+    var seen = {};
+    e.readings.forEach(function(r){ seen[(r.net || '') + '|' + (r.ref || '') + '|' + (r.pin || '')] = r; });
+    rd.forEach(function(r){
+      var k = (r.net || '') + '|' + (r.ref || '') + '|' + (r.pin || '');
+      var cur = seen[k] || {};
+      seen[k] = {net:r.net, ref:r.ref, pin:r.pin, value:r.value, unit:r.unit, lo:r.lo, hi:r.hi, result:r.result, at:Date.now(), prev: cur.value || ''};
+    });
+    e.readings = Object.keys(seen).map(function(k){ return seen[k]; });
+    e.at = Date.now();
+    e.model = CTX.model || e.model || '';
+    lib[key] = e;
+    libWrite(lib);
+    if (m){ m.textContent = 'اتحفظت ' + e.readings.length + ' قراءة تحت ' + key + '.'; m.style.color = '#34d399'; }
+    if (UI && UI.paintLib) UI.paintLib();
+  }
+  function libExport(){
+    var lib = libRead();
+    var blob = new Blob([JSON.stringify({v:1, exported:new Date().toISOString(), boards:lib}, null, 2)], {type:'application/json'});
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'reference-measurements-' + new Date().toISOString().slice(0, 10) + '.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function(){ URL.revokeObjectURL(a.href); }, 3000);
+  }
+  function libImport(file, done){
+    var fr = new FileReader();
+    fr.onload = function(){
+      try {
+        var data = JSON.parse(String(fr.result || '{}'));
+        var incoming = data.boards || data;
+        var lib = libRead(), n = 0;
+        Object.keys(incoming).forEach(function(k){
+          var src = incoming[k];
+          if (!src || !src.readings) return;
+          var key = boardNoFrom(k) || String(k).toUpperCase();
+          var e = lib[key] || {board:key, readings:[], at:0, model:src.model || ''};
+          var seen = {};
+          e.readings.forEach(function(r){ seen[(r.net || '') + '|' + (r.ref || '') + '|' + (r.pin || '')] = r; });
+          src.readings.forEach(function(r){
+            seen[(r.net || '') + '|' + (r.ref || '') + '|' + (r.pin || '')] = r;
+          });
+          e.readings = Object.keys(seen).map(function(x){ return seen[x]; });
+          e.at = Date.now();
+          lib[key] = e;
+          n++;
+        });
+        libWrite(lib);
+        if (done) done(n);
+      } catch(e){ if (done) done(-1); }
+    };
+    fr.readAsText(file);
+  }
+
   function setAuto(inp, val){
     if (!inp) return;
     if (inp.value === '' || inp.value === inp.dataset.auto){ inp.value = val || ''; inp.dataset.auto = inp.value; }
@@ -417,8 +491,61 @@ window.WORKSHOP = (function(){
     d5.appendChild(b5);
     host.appendChild(d5);
 
+    /* 6. مكتبة مراجع القياسات */
+    var d6 = card('6. مكتبة مراجع القياسات', false);
+    var b6 = el('div');
+    b6.appendChild(el('div','muted','مرجع لكل موديل/رقم بورد، بيتصدّر ويتستورد JSON — عشان تقارن قرايتك بقراءة جهاز شغال.'));
+    var boardIn = input('رقم البورد (مثال: LA-G891P أو NM-C101)', boardNoFrom(CTX.model || ''), '');
+    b6.appendChild(row([boardIn]));
+    var m6 = msg(b6);
+    var libBody = el('div');
+    function paintLib(){
+      libBody.innerHTML = '';
+      var lib = libRead();
+      var keys = Object.keys(lib);
+      if (!keys.length){ libBody.appendChild(el('div','muted','مفيش مراجع محفوظة لسه.')); return; }
+      keys.sort().forEach(function(k){
+        var e2 = lib[k];
+        var box = el('div');
+        box.style.cssText = 'border:1px solid var(--line);border-radius:8px;padding:7px 9px;margin-top:6px;font-size:12.5px';
+        var h = el('div');
+        h.style.cssText = 'font-weight:700';
+        h.textContent = k + ' — ' + e2.readings.length + ' قراءة' + (e2.model ? (' · ' + e2.model) : '');
+        box.appendChild(h);
+        (e2.readings || []).slice(0, 8).forEach(function(r){
+          var l = el('div','muted');
+          l.style.cssText = 'font-family:Consolas,monospace;direction:ltr;font-size:12px';
+          l.textContent = (r.net || '—') + '  ' + (r.ref || '') + (r.pin ? (':' + r.pin) : '') + ' = ' + (r.value || '') + (r.unit || '') + (r.result ? ('  (' + r.result + ')') : '');
+          box.appendChild(l);
+        });
+        libBody.appendChild(box);
+      });
+    }
+    paintLib();
+    var impIn = document.createElement('input');
+    impIn.type = 'file'; impIn.accept = '.json,application/json'; impIn.style.display = 'none';
+    impIn.addEventListener('change', function(){
+      if (!impIn.files || !impIn.files[0]) return;
+      libImport(impIn.files[0], function(n){
+        m6.textContent = (n > 0) ? ('اتضاف ' + n + ' بورد للمكتبة.') : 'الملف مش مقروء أو مفيهوش مراجع.';
+        m6.style.color = (n > 0) ? '#34d399' : '#f87171';
+        paintLib();
+      });
+      impIn.value = '';
+    });
+    b6.appendChild(row([
+      button('احفظ قياسات الجهاز ده كمرجع', true, libSave),
+      button('تصدير JSON', false, libExport),
+      button('استيراد JSON', false, function(){ impIn.click(); })
+    ]));
+    b6.appendChild(impIn);
+    b6.appendChild(libBody);
+    d6.appendChild(b6);
+    host.appendChild(d6);
+
     [modelIn, netIn, expIn].forEach(function(i){ i.dataset.auto = i.value; });
-    UI = {model:modelIn, net:netIn, exp:expIn, sym:symIn, rep:repIn, paintCommon:paintCommon};
+    boardIn.dataset.auto = boardIn.value;
+    UI = {model:modelIn, net:netIn, exp:expIn, sym:symIn, rep:repIn, board:boardIn, libMsg:m6, paintLib:paintLib, paintCommon:paintCommon};
   }
 
   function refresh(ctx){
@@ -439,6 +566,7 @@ window.WORKSHOP = (function(){
     setAuto(UI.exp, CTX.expected);
     setAuto(UI.sym, autoSymText());
     setAuto(UI.rep, autoRepText());
+    setAuto(UI.board, boardNoFrom(CTX.model || ''));
     try { UI.paintCommon(); } catch(e){}
   }
 
