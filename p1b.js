@@ -1064,13 +1064,16 @@ window.AI = (function(){
   function buildFaultPrompt(kind, ctx){
     var head = 'You are helping a laptop board-repair technician. Ground every answer in the material below. '
       + 'If something is not in the material, say it is not in the file instead of inventing it.\n\n';
-    var body = 'RAIL: ' + (ctx.net || 'غير معروف') + '\n'
-      + 'STAGE: ' + (ctx.stage || '') + '\n'
-      + 'EXPECTED: ' + (ctx.expected || '') + '\n'
-      + 'HIS READING: ' + (ctx.reading || 'لم يكتب قراءة') + '\n'
-      + 'BOARDVIEW: ' + (ctx.bvSummary || 'لا يوجد بوردفيو محمّل') + '\n'
-      + 'RANKED SUSPECTS FROM THE FILE:\n' + (ctx.suspects || 'لا يوجد') + '\n'
-      + (ctx.pages ? ('SCHEMATIC EXCERPT:\n' + ctx.pages + '\n') : 'SCHEMATIC: not loaded\n');
+    /* only the fields the caller actually put in ctx — nothing else is sent */
+    var lines = [];
+    if ('net' in ctx) lines.push('RAIL: ' + (ctx.net || 'غير معروف'));
+    if ('stage' in ctx) lines.push('STAGE: ' + (ctx.stage || ''));
+    if ('expected' in ctx) lines.push('EXPECTED: ' + (ctx.expected || ''));
+    if ('reading' in ctx) lines.push('HIS READING: ' + (ctx.reading || 'لم يكتب قراءة'));
+    if ('bvSummary' in ctx) lines.push('BOARDVIEW: ' + (ctx.bvSummary || 'لا يوجد بوردفيو محمّل'));
+    if ('suspects' in ctx) lines.push('RANKED SUSPECTS FROM THE FILE:\n' + (ctx.suspects || 'لا يوجد'));
+    if ('pages' in ctx && ctx.pages) lines.push('SCHEMATIC EXCERPT:\n' + ctx.pages);
+    var body = lines.join('\n') + '\n';
     var ask;
     if (kind === 'rank') ask = 'TASK: re-rank these suspect points by how likely each one is to be the cause of this reading. '
       + 'Answer in Arabic with technical terms in English, as a short numbered list: designator, what to measure, and the value you expect. '
