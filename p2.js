@@ -1124,6 +1124,7 @@ window.AI = (function(){
       pt.state = st;
       if (val !== undefined) pt.value = val;
       pt.net = ctx.net; pt.ref = ctx.ref; pt.pin = ctx.pin; pt.at = Date.now();
+      if (ctx.stageKey) pt.stageKey = ctx.stageKey;
       if (!pt.expected && ctx.expected){ pt.expected = ctx.expected; pt.expectedSrc = ctx.expSrc; }
       window.MEAS.setPoint(ctx.key, pt);
       var label = st === 'present' ? 'موجود' : (st === 'missing' ? 'مش موجود' : ('قراءة ' + (val || '—')));
@@ -1333,7 +1334,7 @@ window.AI = (function(){
         var found = null;
         Object.keys(all).forEach(function(k){
           if (found) return;
-          if (k.split('|')[2] === st.key && all[k].state === 'missing') found = all[k];
+          if ((all[k].stageKey === st.key || k.split('|')[2] === st.key) && all[k].state === 'missing') found = all[k];
         });
         if (found) first = {stage:st, pt:found};
       });
@@ -1446,7 +1447,7 @@ window.AI = (function(){
       var actWrap = el('div');
       actWrap.style.cssText = 'margin-top:6px';
       actWrap.appendChild(expectedBlock({
-        key:pKey(r.net, '', r.stage.key, r.stage.ar), net:r.net, ref:'', pin:'', stage:r.stage.ar,
+        key:pKey(r.net, '', r.stage.key, r.stage.ar), net:r.net, ref:'', pin:'', stage:r.stage.ar, stageKey:r.stage.key,
         expected:(r.lo + '–' + r.hi + ' V'), expSrc:(r.rangeSrc === 'file' ? 'file' : 'generic'),
         part:'', suspects:(S.bv && r.net) ? window.FAULT.rank(S.bv, S.pinNet, r.net).slice(0,6).map(function(x){ return x.ref; }).join(',') : ''
       }, function(){ verdict(); }));
