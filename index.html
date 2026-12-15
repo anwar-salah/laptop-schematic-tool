@@ -102,6 +102,7 @@
     <button id="mpExportTxt">تصدير TXT</button>
     <button id="mpExportCsv">تصدير CSV</button>
     <button id="mpClear">مسح الكل</button>
+    <div id="mpMsg" style="flex:1 1 100%;font-size:12px;min-height:16px;text-align:center"></div>
   </div>
 </aside>
 <header><h1>فاحص المخططات <span>PDF + بوردفيو · كل الحساب في المتصفح · أوفلاين</span></h1></header>
@@ -582,9 +583,30 @@ window.MEAS = (function(){
     document.body.appendChild(a); a.click();
     setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 1500);
   }
-  function exportTxt(){ download(asTxt(), 'measurements-' + stamp().replace(/[: ]/g,'-') + '.txt'); }
-  function exportCsv(){ download(asCsv(), 'measurements-' + stamp().replace(/[: ]/g,'-') + '.csv', 'text/csv;charset=utf-8'); }
-  function clearAll(){ if (confirm('تحذف كل القياسات المسجّلة؟')){ items = []; save(); render(); } }
+  function mpMsg(t, err){
+    var m = document.getElementById('mpMsg');
+    if (!m) return;
+    m.textContent = t;
+    m.style.color = err ? '#f87171' : '#34d399';
+    clearTimeout(m._t);
+    m._t = setTimeout(function(){ m.textContent = ''; }, 6000);
+  }
+  function exportTxt(){
+    if (!items.length){ mpMsg('ما فيه قياسات تتصدّر.', true); return; }
+    var name = 'measurements-' + stamp().replace(/[: ]/g,'-') + '.txt';
+    try { download(asTxt(), name); mpMsg('تم تصدير ' + items.length + ' قياس في ' + name, false); }
+    catch(e){ mpMsg('فشل التصدير: ' + e.message, true); }
+  }
+  function exportCsv(){
+    if (!items.length){ mpMsg('ما فيه قياسات تتصدّر.', true); return; }
+    var name = 'measurements-' + stamp().replace(/[: ]/g,'-') + '.csv';
+    try { download(asCsv(), name, 'text/csv;charset=utf-8'); mpMsg('تم تصدير ' + items.length + ' قياس في ' + name, false); }
+    catch(e){ mpMsg('فشل التصدير: ' + e.message, true); }
+  }
+  function clearAll(){
+    if (!items.length){ mpMsg('ما فيه قياسات تتحذف.', true); return; }
+    if (confirm('تحذف كل القياسات المسجّلة؟')){ var n = items.length; items = []; save(); render(); mpMsg('تم مسح ' + n + ' قياس.', false); }
+  }
 
   load();
   document.addEventListener('DOMContentLoaded', function(){
@@ -1930,9 +1952,19 @@ window.AI = (function(){
     r2.appendChild(btn('حفظ الاتصال', true, function(){
       var conn = {id:c.id, label:(nameIn.value.trim() || 'اتصال'), provider:provSel.value,
                   baseUrl:baseIn.value.trim(), key:keyIn.value.trim(), model:(modelIn.value.trim() || modelSel.value || '')};
-      window.AI.saveConn(conn);
-      setAiOut('تم حفظ الاتصال «' + conn.label + '» — ' + conn.provider + ' / ' + (conn.model || 'بدون موديل') + '.');
-      renderAiCard();
+      if (!conn.baseUrl){ flash('محتاج عنوان الـ API (base URL) قبل الحفظ.', true); setAiOut('محتاج عنوان الـ API (base URL) قبل الحفظ.'); return; }
+      try {
+        window.AI.saveConn(conn);
+        var msg = 'تم حفظ الاتصال «' + conn.label + '» — ' + conn.provider + ' / ' + (conn.model || 'بدون موديل')
+          + (conn.key ? ' — المفتاح محفوظ في المتصفح.' : ' — بدون مفتاح لحد الآن.');
+        setAiOut(msg);
+        renderAiCard();
+        var f = document.getElementById('aiFlash');
+        if (f){ f.textContent = msg; f.style.color = '#34d399'; }
+      } catch(e){
+        flash('فشل الحفظ: ' + e.message, true);
+        setAiOut('فشل الحفظ: ' + e.message);
+      }
     }));
     r2.appendChild(btn('تحديث قائمة الموديلات', false, async function(){
       window.MODEL_CACHE = {};
@@ -1941,12 +1973,36 @@ window.AI = (function(){
     }));
     if (list.length > 1){
       r2.appendChild(btn('حذف الاتصال', false, function(){
+        var nm = c.label || c.provider;
         window.AI.delConn(c.id);
-        setAiOut('تم حذف الاتصال.');
+        setAiOut('تم حذف الاتصال «' + nm + '».');
         renderAiCard();
+        var f = document.getElementById('aiFlash');
+        if (f){ f.textContent = 'تم حذف الاتصال «' + nm + '».'; f.style.color = '#34d399'; }
       }));
     }
+    r2.appendChild(btn('مسح المفتاح', false, function(){
+      var nm = c.label || c.provider;
+      var g2 = JSON.parse(JSON.stringify(c));
+      g2.key = '';
+      window.AI.saveConn(g2);
+      setAiOut('تم مسح المفتاح من الاتصال «' + nm + '» — باقي الإعدادات محفوظة.');
+      renderAiCard();
+      var f = document.getElementById('aiFlash');
+      if (f){ f.textContent = 'تم مسح المفتاح من الاتصال «' + nm + '».'; f.style.color = '#34d399'; }
+    }));
     host.appendChild(r2);
+
+    var flashBox = el('div');
+    flashBox.id = 'aiFlash';
+    flashBox.style.cssText = 'margin-top:8px;font-size:13px;min-height:18px';
+    host.appendChild(flashBox);
+    function flash(msg, err){
+      flashBox.textContent = msg;
+      flashBox.style.color = err ? '#f87171' : '#34d399';
+      clearTimeout(flashBox._t);
+      flashBox._t = setTimeout(function(){ flashBox.textContent = ''; }, 7000);
+    }
 
     var actions = el('div');
     actions.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:12px';
@@ -2058,7 +2114,9 @@ window.AI = (function(){
     if (navigator.clipboard && navigator.clipboard.writeText){
       navigator.clipboard.writeText(text).then(function(){
         setAiOut('تم نسخ الموجز (' + text.length + ' حرف). الصقه في المحادثة مع سؤالك.\n\n' + text);
-      }).catch(fallback);
+        var f = document.getElementById('aiFlash');
+        if (f){ f.textContent = 'تم نسخ الموجز (' + text.length + ' حرف) — الصقه في المحادثة.'; f.style.color = '#34d399'; }
+      }).catch(function(){ fallback(); var f = document.getElementById('aiFlash'); if (f){ f.textContent = 'المتصفح رفض النسخ التلقائي — النص ظاهر تحت، انسخه يدويًا.'; f.style.color = '#f87171'; } });
     } else fallback();
   }
 
