@@ -1,0 +1,610 @@
+/* GENCAD boardview parser + net analysis. Runs fully in the browser. */
+window.BVLib = (function(){
+  "use strict";
+
+  function section(lines, name){
+    var out = [], on = false;
+    for (var i=0;i<lines.length;i++){
+      var s = lines[i].trim();
+      if (s === '$'+name){ on = true; continue; }
+      if (s === '$END'+name){ on = false; continue; }
+      if (on) out.push(s);
+    }
+    return out;
+  }
+
+  // returns {comp, nets, tp, hasCoords, format} or throws with a readable reason
+  function parseGenCAD(text){
+    if (text.indexOf('$HEADER') < 0 || text.indexOf('$COMPONENTS') < 0){
+      throw new Error('الملف مش GENCAD: مفيش $HEADER أو $COMPONENTS جواه.');
+    }
+    var lines = text.split('\n');
+
+    var shapes = {}, cur = null;
+    section(lines,'SHAPES').forEach(function(s){
+      if (s.indexOf('SHAPE ') === 0){
+        cur = s.split(/\s+/).slice(1).join(' ').replace(/^"|"$/g,'');
+        shapes[cur] = [];
+      } else if (s.indexOf('PIN ') === 0 && cur){
+        var p = s.split(/\s+/);
+        var x = parseFloat(p[3]), y = parseFloat(p[4]);
+        if (!isNaN(x) && !isNaN(y)) shapes[cur].push({n:p[1], x:x, y:y});
+      }
+    });
+
+    var comps = {}; cur = null;
+    section(lines,'COMPONENTS').forEach(function(s){
+      if (s.indexOf('COMPONENT ') === 0){
+        cur = s.split(/\s+/).slice(1).join(' ').replace(/^"|"$/g,'');
+        comps[cur] = {x:0,y:0,l:'T',r:0,shape:'',v:'',p:''};
+        return;
+      }
+      if (!cur) return;
+      var p = s.split(/\s+/);
+      if (s.indexOf('PLACE') === 0 && p.length >= 3){ comps[cur].x = parseFloat(p[1])||0; comps[cur].y = parseFloat(p[2])||0; }
+      else if (s.indexOf('LAYER') === 0 && p.length >= 2){ comps[cur].l = p[1].charAt(0); }
+      else if (s.indexOf('ROTATION') === 0 && p.length >= 2){ comps[cur].r = parseFloat(p[1])||0; }
+      else if (s.indexOf('SHAPE') === 0 && p.length >= 2){ comps[cur].shape = p[1]; }
+      else if (s.indexOf('COMP_PACKAGE') >= 0){ comps[cur].p = (s.split('"')[s.split('"').length-2]||'').slice(0,40); }
+      else if (s.indexOf('"VALUE"') >= 0){ comps[cur].v = (s.split('"')[s.split('"').length-2]||'').slice(0,60); }
+    });
+
+    var nets = {}, ncur = null;
+    section(lines,'SIGNALS').forEach(function(s){
+      if (s.indexOf('SIGNAL ') === 0){
+        ncur = s.split(/\s+/).slice(1).join(' ').replace(/^"|"$/g,'');
+        if (!nets[ncur]) nets[ncur] = [];
+      } else if (s.indexOf('NODE ') === 0 && ncur){
+        var p = s.split(/\s+/);
+        if (p.length >= 3) nets[ncur].push([p[1], p[2]]);
+      }
+    });
+
+    var tp = [];
+    section(lines,'TESTPINS').forEach(function(s){
+      if (s.indexOf('TESTPIN ') !== 0) return;
+      var p = s.split(/\s+/);
+      if (p.length >= 5){
+        var x = parseFloat(p[2]), y = parseFloat(p[3]);
+        if (!isNaN(x) && !isNaN(y)) tp.push({n:p[4], x:x, y:y, l:(p[p.length-1]||'TOP').charAt(0)});
+      }
+    });
+
+    var comp = {}, minx = 1e9, maxx = -1e9, miny = 1e9, maxy = -1e9, npins = 0;
+    Object.keys(comps).forEach(function(ref){
+      var c = comps[ref], pins = {}, sh = shapes[c.shape] || [];
+      var a = c.r * Math.PI/180, cos = Math.cos(a), sin = Math.sin(a);
+      sh.forEach(function(pn){
+        var x = c.x + pn.x*cos - pn.y*sin;
+        var y = c.y + pn.x*sin + pn.y*cos;
+        pins[pn.n] = [Math.round(x*10)/10, Math.round(y*10)/10];
+        npins++;
+        if (x < minx) minx = x; if (x > maxx) maxx = x;
+        if (y < miny) miny = y; if (y > maxy) maxy = y;
+      });
+      comp[ref] = {x:Math.round(c.x*10)/10, y:Math.round(c.y*10)/10, l:c.l, v:c.v, p:c.p, n:pins};
+    });
+
+    var hasCoords = npins > 50 && (maxx - minx) > 500 && (maxy - miny) > 500;
+    var count = {comps:Object.keys(comp).length, nets:Object.keys(nets).length, pins:npins, tp:tp.length};
+    return {comp:comp, nets:nets, tp:tp, hasCoords:hasCoords, count:count, format:'GENCAD'};
+  }
+
+  // identify a non-GENCAD boardview so we can say honestly what it is
+  function identify(text){
+    var head = text.slice(0, 200);
+    if (head.indexOf('BRDOUT:') >= 0 || head.indexOf('GREAT_GUO') >= 0) return 'BRDOUT / Great Guo (نص)';
+    if (head.indexOf('$HEADER') >= 0) return 'GENCAD';
+    if (/^PK/.test(text.slice(0,2))) return 'ملف مضغوط أو ثنائي';
+    return 'صيغة غير معروفة';
+  }
+
+  function pinNetIndex(bv){
+    var m = {};
+    Object.keys(bv.nets).forEach(function(net){
+      bv.nets[net].forEach(function(nd){ m[nd[0]+'|'+nd[1]] = net; });
+    });
+    return m;
+  }
+
+  function family(ref){
+    var pre = String(ref).replace(/[0-9]+$/,'').toUpperCase();
+    var ch = pre.charAt(0);
+    if (ch === 'P' && pre.length > 1) ch = pre.charAt(1);
+    if (ch === 'C') return 'cap';
+    if (ch === 'R') return 'res';
+    if (ch === 'L') return 'ind';
+    if (ch === 'F') return 'fuse';
+    if (ch === 'D') return 'diode';
+    if (ch === 'Q') return 'trans';
+    if (ch === 'U' || ch === 'I') return 'ic';
+    if (ch === 'J') return 'conn';
+    return 'other';
+  }
+  function classify(ref, value){
+    var v = value || '';
+    if (/%/.test(v)) return 'res';
+    if (/(^|[^A-Z])(\d+(\.\d+)?)(U|UF|NF|PF|P)F?(_|\b)/i.test(v) || /(^|[^0-9])\d+V\d/i.test(v) || /UF|NF|PF|uF|nF|pF/.test(v)) return 'cap';
+    if (/UH|NH|_H_|\d+H_/.test(v)) return 'ind';
+    return family(ref);
+  }
+  function isGnd(n){ return /(^|_)(GND|AGND|DGND|VSS|GNDP|GNDS)($|_)/i.test(n); }
+
+  function analyse(bv, pinNet, net){
+    var nodes = bv.nets[net] || [];
+    var series = [], caps = [], direct = [], loads = [], passives = 0, seen = {};
+    nodes.forEach(function(nd){
+      var ref = nd[0], pin = nd[1], c = bv.comp[ref];
+      if (!c) return;
+      var pins = Object.keys(c.n || {});
+      if (pins.length >= 8){
+        if (!seen['L'+ref]){ seen['L'+ref] = 1; loads.push({ref:ref, v:c.v, pins:pins.length}); }
+        return;
+      }
+      if (pins.length !== 2) return;
+      passives++;
+      var other = (pins[0] === pin) ? pins[1] : (pins[1] === pin ? pins[0] : null);
+      if (!other) return;
+      var onet = pinNet[ref+'|'+other];
+      if (!onet || onet === net) return;
+      var zero = /^0(_|R|\b)/i.test(c.v);
+      var kind = classify(ref, c.v);
+      if (isGnd(onet)){
+        if (kind === 'cap') caps.push({ref:ref, v:c.v});
+        else direct.push({ref:ref, v:c.v, zero:zero, to:onet});
+      } else {
+        series.push({ref:ref, v:c.v, to:onet, zero:zero, kind:kind});
+      }
+    });
+    return {
+      nodes:nodes, series:series, caps:caps, direct:direct, loads:loads, passives:passives,
+      branches: series.filter(function(s){ return s.kind === 'ind' || s.zero; }),
+      rest: series.filter(function(s){ return s.kind !== 'ind' && !s.zero; })
+    };
+  }
+
+  function measurePoint(bv, net){
+    var nq = net.toUpperCase().replace(/[^A-Z0-9]/g,'');
+    var exact = null, near = null;
+    (bv.tp||[]).forEach(function(t){
+      var tn = t.n.toUpperCase().replace(/[^A-Z0-9]/g,'');
+      if (tn === nq){ if (!exact) exact = t; return; }
+      var m = /^(.+?)_(F|L|FU|P|TP|TEST|R|S)$/.exec(t.n.toUpperCase());
+      if (!near && m && m[1].replace(/[^A-Z0-9]/g,'') === nq) near = t;
+    });
+    var hit = exact || near;
+    if (hit){
+      var same = (bv.tp||[]).filter(function(t){ return t.n === hit.n; }).length;
+      return {kind:'testpoint', name:hit.n, x:+(hit.x*0.0254).toFixed(1), y:+(hit.y*0.0254).toFixed(1), side:hit.l, count:same};
+    }
+    var nodes = bv.nets[net] || [];
+    if (!nodes.length) return null;
+    var pick = nodes.filter(function(nd){ return /^PL|^FL/.test(nd[0]); })[0]
+            || nodes.filter(function(nd){ return /^PU|^U/.test(nd[0]); })[0] || nodes[0];
+    var c = bv.comp[pick[0]];
+    if (!c || !c.n || !c.n[pick[1]]) return {kind:'pin', ref:pick[0], pin:pick[1], value:(c && c.v)||''};
+    var xy = c.n[pick[1]];
+    return {kind:'pin', ref:pick[0], pin:pick[1], value:c.v, x:+(xy[0]*0.0254).toFixed(1), y:+(xy[1]*0.0254).toFixed(1), side:c.l};
+  }
+
+  return {parseGenCAD:parseGenCAD, identify:identify, pinNetIndex:pinNetIndex,
+          analyse:analyse, measurePoint:measurePoint, classify:classify, family:family, isGnd:isGnd};
+})();
+
+/* inferred power sequence from enable pins + named signals (no AI) */
+window.POWER = (function(){
+  "use strict";
+
+  var ENABLE_RE = /(^|_)(EN|ENLDO|EN_LDO|VR_ON|PWR_EN|PWREN|ENABLE|ALWON|RUN_ON|SUS_ON|SUSC|SUSB|EC_ON)(_|#|$)/i;
+  var ALW_RE = /(VALW|_ALW|VDD_ALW|3VSUS|5VSUS|ALWP)/i;
+  var S4_RE = /(SLP_S4|SUSC)/i;
+  var S3_RE = /(SLP_S3|SUSB|RUN_ON|_RUN)/i;
+  var VCORE_RE = /(VCORE|VCC_CORE|VCCCORE|VDDCR_CPU|CPU_CORE)/i;
+  var PLT_RE = /(PLTRST|PLT_RST)/i;
+  var SIGNALS = ['PWRBTN#','SLP_S4#','SLP_S3#','SLP_S5#','SLP_SUS#','ALL_SYS_PWRGD','PLTRST#','VR_ON','EC_ON','RSMRST#','SUSC#','SUSB#','PWROK','SYS_PWROK','PCH_PWROK'];
+
+  function railScore(net){
+    if (VCORE_RE.test(net)) return 90;
+    if (PLT_RE.test(net)) return 95;
+    if (S3_RE.test(net)) return 40;
+    if (S4_RE.test(net)) return 30;
+    if (ALW_RE.test(net)) return 10;
+    if (net.charAt(0) === '+') return 50;
+    return 70;
+  }
+
+  function infer(bv, pageLines){
+    var stages = [], signals = [];
+    var seen = {};
+
+    if (bv){
+      Object.keys(bv.comp).forEach(function(ref){
+        var c = bv.comp[ref];
+        var pins = Object.keys(c.n || {});
+        if (pins.length < 8) return;                       // only ICs
+        var nets = {};
+        Object.keys(bv.nets).forEach(function(net){
+          bv.nets[net].forEach(function(nd){ if (nd[0] === ref) nets[net] = 1; });
+        });
+        var netList = Object.keys(nets);
+        var enables = netList.filter(function(n){ return ENABLE_RE.test(n); });
+        if (!enables.length) return;
+        // output rail: the biggest '+' rail on this IC that is not an enable
+        var outs = netList.filter(function(n){ return n.charAt(0) === '+' && enables.indexOf(n) < 0; })
+          .sort(function(a,b){ return (bv.nets[b]||[]).length - (bv.nets[a]||[]).length; });
+        var out = outs[0] || '';
+        var key = ref + '|' + enables[0];
+        if (seen[key]) return;
+        seen[key] = 1;
+        stages.push({ic:ref, value:(c.v||''), enable:enables[0], out:out,
+                     nodes:(bv.nets[out]||[]).length, inferred:true});
+      });
+    }
+
+    // one row per output rail (the IC with the most pads on it)
+    var byRail = {};
+    stages.forEach(function(st){
+      var k = st.out || ('?' + st.ic);
+      if (!byRail[k] || st.nodes > byRail[k].nodes) byRail[k] = st;
+    });
+    stages = Object.keys(byRail).map(function(k){ return byRail[k]; });
+
+    // order by rail kind, then by node count
+    stages.sort(function(a,b){
+      var d = railScore(a.out) - railScore(b.out);
+      if (d) return d;
+      return b.nodes - a.nodes;
+    });
+
+    // page for each IC from the schematic text
+    if (pageLines){
+      stages.forEach(function(s){
+        for (var p in pageLines){
+          if (pageLines[p].some(function(l){ return l.toUpperCase().indexOf(s.ic) >= 0; })){ s.page = p; break; }
+        }
+      });
+    }
+
+    if (pageLines){
+      SIGNALS.forEach(function(sig){
+        var pages = [];
+        for (var p in pageLines){
+          if (pageLines[p].some(function(l){ return l.toUpperCase().indexOf(sig.toUpperCase()) >= 0; })) pages.push(Number(p));
+        }
+        if (pages.length) signals.push({name:sig, pages:pages.sort(function(a,b){return a-b;}).slice(0,6)});
+      });
+    }
+    return {stages:stages, signals:signals};
+  }
+
+  return {infer:infer, SIGNALS:SIGNALS, ENABLE_RE:ENABLE_RE};
+})();
+
+/* measurements panel: always visible, saved in the browser, exportable */
+window.MEAS = (function(){
+  "use strict";
+  var KEY = 'schematic_measurements_v1';
+  var items = [];
+  var POINT_STORE = 'schematic_points_v1';
+  var ORDER_STORE = 'schematic_rank_order_v1';
+  var orders = {};
+  var points = {};
+  function loadPoints(){ try { points = JSON.parse(localStorage.getItem(POINT_STORE) || '{}'); } catch(e){ points = {}; }
+    try { orders = JSON.parse(localStorage.getItem(ORDER_STORE) || '{}'); } catch(e){ orders = {}; } }
+  function savePoints(){ try { localStorage.setItem(POINT_STORE, JSON.stringify(points)); } catch(e){} }
+  function setPoint(k, o){ points[k] = o; savePoints(); }
+  function getPoint(k){ return points[k] || null; }
+  function setOrder(net, arr){ orders[net] = arr; try { localStorage.setItem(ORDER_STORE, JSON.stringify(orders)); } catch(e){} }
+  function getOrder(net){ return orders[net] || null; }
+
+  function load(){
+    try { items = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch(e){ items = []; }
+    if (!Array.isArray(items)) items = [];
+    return items;
+  }
+  function save(){
+    try { localStorage.setItem(KEY, JSON.stringify(items)); } catch(e){}
+  }
+  function esc(s){ return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+  function keyOf(it){ return (it.ref || '') + '|' + (it.net || '') + '|' + (it.label || ''); }
+
+  // expected range from a rail name when it carries a voltage (+3.3V_ALW -> 3.2-3.4 V)
+  function rangeFromName(net){
+    var m = /(\d+(?:\.\d+)?)\s*V/.exec(String(net || ''));
+    if (!m) return null;
+    var v = parseFloat(m[1]);
+    if (!(v > 0)) return null;
+    var tol = v >= 10 ? 0.6 : (v >= 4 ? 0.15 : 0.1);
+    return {lo:+(v-tol).toFixed(2), hi:+(v+tol).toFixed(2), unit:'V', from:'name'};
+  }
+
+  function add(it){
+    // it: {label, net, ref, pin, lo, hi, unit, step}
+    if (!it || (!it.net && !it.ref)) return;
+    if (it.lo == null || it.hi == null){
+      var r = rangeFromName(it.net);
+      if (r){ it.lo = r.lo; it.hi = r.hi; it.unit = it.unit || r.unit; it.fromName = true; }
+    }
+    var k = keyOf(it);
+    var found = null;
+    for (var i=0;i<items.length;i++){ if (keyOf(items[i]) === k) found = items[i]; }
+    if (found){
+      found.lo = it.lo; found.hi = it.hi; found.unit = it.unit; found.pin = it.pin || found.pin;
+      if (it.value != null && it.value !== '') found.value = it.value;
+    } else {
+      items.push({label:it.label||it.net||it.ref, net:it.net||'', ref:it.ref||'', pin:it.pin||'',
+                  lo:(it.lo==null?null:it.lo), hi:(it.hi==null?null:it.hi), unit:it.unit||'V',
+                  value:(it.value==null?'':it.value), step:it.step||'', ts:Date.now()});
+    }
+    save(); render();
+  }
+  function setValue(k, v){
+    for (var i=0;i<items.length;i++){
+      if (keyOf(items[i]) === k){ items[i].value = v; items[i].ts = Date.now(); }
+    }
+    save(); render();
+  }
+  function remove(k){
+    items = items.filter(function(x){ return keyOf(x) !== k; });
+    save(); render();
+  }
+  function verdict(it){
+    var v = parseFloat(String(it.value).replace(',', '.'));
+    if (isNaN(v)) return {cls:'', txt:''};
+    if (it.lo == null || it.hi == null) return {cls:'', txt:'مسجّل'};
+    return (v >= it.lo && v <= it.hi) ? {cls:'ok', txt:'داخل المدى'} : {cls:'bad', txt:'خارج المدى'};
+  }
+
+  function render(){
+    var host = document.getElementById('mpList');
+    if (!host) return;
+    host.innerHTML = '';
+    document.getElementById('mpCount').textContent = items.length;
+    if (!items.length){
+      var e = document.createElement('div');
+      e.className = 'mpEmpty';
+      e.textContent = 'لسه ما فيه قياسات. اضغط «أضف للقياسات» من تحليل نت أو من خطوة في تسلسل الباور.';
+      host.appendChild(e);
+      return;
+    }
+    items.forEach(function(it){
+      var k = keyOf(it);
+      var row = document.createElement('div');
+      row.className = 'mpRow';
+      var head = document.createElement('div');
+      head.className = 'mpHead';
+      head.innerHTML = '<span class="mpLabel">' + esc(it.label) + '</span>';
+      var del = document.createElement('button');
+      del.className = 'mpDel'; del.textContent = '×'; del.title = 'حذف';
+      del.addEventListener('click', function(){ remove(k); });
+      head.appendChild(del);
+      row.appendChild(head);
+      var meta = document.createElement('div');
+      meta.className = 'mpMeta';
+      meta.innerHTML = (it.net ? '<span class="tag">' + esc(it.net) + '</span> ' : '')
+        + (it.ref ? '<span class="tag">' + esc(it.ref) + (it.pin ? ':' + esc(it.pin) : '') + '</span> ' : '')
+        + (it.lo != null ? '<bdi>المتوقع ' + it.lo + '–' + it.hi + ' ' + esc(it.unit) + '</bdi>' : '<bdi>بدون مدى محدد</bdi>');
+      row.appendChild(meta);
+      var line = document.createElement('div');
+      line.className = 'mpInput';
+      var inp = document.createElement('input');
+      inp.type = 'text'; inp.inputMode = 'decimal'; inp.placeholder = 'قراءتك';
+      inp.value = it.value || '';
+      inp.addEventListener('change', function(){ setValue(k, inp.value); });
+      inp.addEventListener('keydown', function(e){ if (e.key === 'Enter') setValue(k, inp.value); });
+      var v = verdict(it);
+      var badge = document.createElement('span');
+      badge.className = 'mpBadge ' + v.cls;
+      badge.textContent = v.txt;
+      line.appendChild(inp); line.appendChild(badge);
+      row.appendChild(line);
+      host.appendChild(row);
+    });
+  }
+
+  function stamp(){
+    var d = new Date();
+    function p(n){ return (n<10?'0':'') + n; }
+    return d.getFullYear() + '-' + p(d.getMonth()+1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+  function asTxt(){
+    var out = ['قياسات — ' + stamp(), '============================'];
+    items.forEach(function(it){
+      var v = verdict(it);
+      out.push([it.label, it.net, it.ref + (it.pin ? ':' + it.pin : ''), it.value + ' ' + it.unit,
+                (it.lo != null ? it.lo + '-' + it.hi + ' ' + it.unit : '-'), v.txt].join(' | '));
+    });
+    return out.join('\n') + '\n';
+  }
+  function asCsv(){
+    function q(s){ return '"' + String(s == null ? '' : s).replace(/"/g, '""') + '"'; }
+    var rows = [['label','net','ref','pin','reading','unit','min','max','result','saved'].map(q).join(',')];
+    items.forEach(function(it){
+      var v = verdict(it);
+      rows.push([it.label, it.net, it.ref, it.pin, it.value, it.unit,
+                 (it.lo==null?'':it.lo), (it.hi==null?'':it.hi), v.txt,
+                 new Date(it.ts||Date.now()).toISOString()].map(q).join(','));
+    });
+    return '\uFEFF' + rows.join('\n') + '\n';
+  }
+  function download(text, name, mime){
+    var blob = new Blob([text], {type: mime || 'text/plain;charset=utf-8'});
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a); a.click();
+    setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+  }
+  function mpMsg(t, err){
+    var m = document.getElementById('mpMsg');
+    if (!m) return;
+    m.textContent = t;
+    m.style.color = err ? '#f87171' : '#34d399';
+    clearTimeout(m._t);
+    m._t = setTimeout(function(){ m.textContent = ''; }, 6000);
+  }
+  function exportTxt(){
+    if (!items.length){ mpMsg('ما فيه قياسات تتصدّر.', true); return; }
+    var name = 'measurements-' + stamp().replace(/[: ]/g,'-') + '.txt';
+    try { download(asTxt(), name); mpMsg('تم تصدير ' + items.length + ' قياس في ' + name, false); }
+    catch(e){ mpMsg('فشل التصدير: ' + e.message, true); }
+  }
+  function exportCsv(){
+    if (!items.length){ mpMsg('ما فيه قياسات تتصدّر.', true); return; }
+    var name = 'measurements-' + stamp().replace(/[: ]/g,'-') + '.csv';
+    try { download(asCsv(), name, 'text/csv;charset=utf-8'); mpMsg('تم تصدير ' + items.length + ' قياس في ' + name, false); }
+    catch(e){ mpMsg('فشل التصدير: ' + e.message, true); }
+  }
+  function clearAll(){
+    if (!items.length){ mpMsg('ما فيه قياسات تتحذف.', true); return; }
+    if (confirm('تحذف كل القياسات المسجّلة؟')){ var n = items.length; items = []; save(); render(); mpMsg('تم مسح ' + n + ' قياس.', false); }
+  }
+
+  load();
+  loadPoints();
+  document.addEventListener('DOMContentLoaded', function(){
+    render();
+    var b;
+    if ((b = document.getElementById('mpExportTxt'))) b.addEventListener('click', exportTxt);
+    if ((b = document.getElementById('mpExportCsv'))) b.addEventListener('click', exportCsv);
+    if ((b = document.getElementById('mpClear'))) b.addEventListener('click', clearAll);
+    if ((b = document.getElementById('mpToggle'))) b.addEventListener('click', function(){
+      document.getElementById('mpanel').classList.toggle('collapsed');
+    });
+  });
+
+  return {add:add, render:render, items:function(){ return items; },
+          setPoint:setPoint, getPoint:getPoint, allPoints:function(){ return points; },
+          setOrder:setOrder, getOrder:getOrder};
+})();
+
+/* Ranked suspect checklist for one rail, from the boardview topology. */
+window.FAULT = (function(){
+  "use strict";
+
+  function isGnd(n){ return /^(GND|AGND|PGND|DGND|VSS)/i.test(String(n||'')); }
+  function tok(net){
+    return String(net||'').toUpperCase().replace(/^[+]/, '').replace(/[^A-Z0-9]/g, '');
+  }
+
+  function sideOf(bv, ref){
+    var c = bv.comp[ref];
+    if (!c) return '';
+    return c.l === 'B' ? 'B' : 'T';
+  }
+  function coords(bv, ref){
+    var c = bv.comp[ref];
+    if (!c) return '';
+    if (c.x == null) return '';
+    return 'X ' + (c.x*0.0254).toFixed(1) + ' · Y ' + (c.y*0.0254).toFixed(1) + ' mm · ' + (c.l === 'T' ? 'TOP' : 'BOTTOM');
+  }
+
+  function findEnable(bv, net){
+    var t = tok(net);
+    if (!t) return null;
+    var out = [];
+    Object.keys(bv.nets || {}).forEach(function(n){
+      if (n === net) return;
+      var u = n.toUpperCase();
+      if (!/(^|[^A-Z])(EN|ENABLE|VR_ON|PWREN|SUS_ON)([^A-Z]|$)/.test(u)) return;
+      var nt = tok(n);
+      if (nt.indexOf(t) >= 0 || t.indexOf(nt) >= 0){
+        var nodes = bv.nets[n] || [];
+        out.push({net:n, nodes:nodes.length, ref:(nodes[0]||[''])[0], pin:(nodes[0]||['',''])[1]});
+      }
+    });
+    out.sort(function(a,b){ return b.nodes - a.nodes; });
+    return out[0] || null;
+  }
+
+  /* Ranked list of what to re-check on a rail, most likely cause first. */
+  function rank(bv, pinNet, net){
+    var items = [];
+    if (!bv || !net || !bv.nets[net]) return items;
+    var a = window.BVLib.analyse(bv, pinNet, net);
+
+    a.series.forEach(function(s, i){
+      var zero = s.zero || /^0(_|R|\b)/i.test(s.v || '');
+      items.push({
+        kind: zero ? 'jumper' : (s.kind === 'ind' ? 'inductor' : 'series'),
+        ar: zero ? 'وصلة/مقاومة صفر أوم في مسار النت' : (s.kind === 'ind' ? 'ملف في مسار النت' : 'عنصر توالي في مسار النت'),
+        ref: s.ref, value: s.v || '', other: s.to,
+        coords: coords(bv, s.ref),
+        expected: '0 Ω (continuity)', expSrc: 'file',
+        why: zero ? 'وصلة صفر أوم: لو مفتوحة النت ما يوصلش خالص. قيس continuity على الطرفين.'
+                 : 'عنصر في التوالي: مقاومة عالية أو مفتوح يخلي الجهد يقع تحت الحمل.',
+        w: 100 - i * 2
+      });
+    });
+
+    var en = findEnable(bv, net);
+    if (en){
+      items.push({
+        kind: 'enable', ar: 'خط التشغيل (enable) اللي بيشغل مولد النت',
+        ref: en.ref, pin: en.pin, other: en.net,
+        coords: en.ref ? coords(bv, en.ref) : '',
+        expected: '', expSrc: '',
+        why: 'المولد ما بيطلعش جهد قبل ما الـ enable يوصل. لو الخط واقف على 0، العيب قبل النت نفسه.',
+        w: 88
+      });
+    }
+
+    a.caps.forEach(function(c, i){
+      items.push({
+        kind: 'cap', ar: 'مكثف على النت للأرضي (مشتبه short)',
+        ref: c.ref, value: c.v || '', other: 'GND',
+        coords: coords(bv, c.ref),
+        expected: 'مقاومة للأرضي عالية (مش short)', expSrc: 'generic',
+        why: 'مكثف مضروب أو مسرّب بيسحب النت لتحت. افصل طرف واحد وقيس، أو قيس مقاومة النت للأرضي.',
+        w: 70 - i * 2
+      });
+    });
+
+    a.direct.forEach(function(d, i){
+      items.push({
+        kind: 'gnd', ar: 'عنصر بين النت والأرضي',
+        ref: d.ref, value: d.v || '', other: d.to,
+        coords: coords(bv, d.ref),
+        expected: 'مقاومة كبيرة (مش 0)', expSrc: 'generic',
+        why: 'لو قيمته صفر أو مقاومته صغيرة، ده short مباشر على النت.',
+        w: 80 - i * 2
+      });
+    });
+
+    a.loads.forEach(function(l, i){
+      items.push({
+        kind: 'load', ar: 'حمل على النت (IC)',
+        ref: l.ref, value: l.v || '', pin: l.pins + ' رجل',
+        coords: coords(bv, l.ref),
+        expected: '', expSrc: '',
+        why: 'لو النت واقع بعد ما تفصل الحمل، الـ IC نفسه هو اللي بيسحب.',
+        w: 45 - i * 3
+      });
+    });
+
+    var mp = window.BVLib.measurePoint(bv, net);
+    if (mp){
+      items.push({
+        kind: 'point', ar: 'آخر نقطة قياس معروفة',
+        ref: mp.kind === 'testpoint' ? mp.name : mp.ref, pin: mp.pin || '',
+        coords: mp.x != null ? ('X ' + mp.x + ' · Y ' + mp.y + ' mm · ' + (mp.side === 'T' ? 'TOP' : 'BOTTOM')) : '',
+        expected: '', expSrc: '',
+        why: 'ابدأ من هنا عشان تعرف الجهد واقف عند النت نفسه ولا ضاع في المسار.',
+        w: 30
+      });
+    }
+
+    items.forEach(function(it){
+      var sd = (it.kind === 'point' && /BOTTOM/.test(it.coords || '')) ? 'B' : (it.ref ? sideOf(bv, it.ref) : '');
+      it.side = sd;
+      it.disasm = (sd === 'B');
+    });
+    items.sort(function(x, y){
+      if (x.disasm !== y.disasm) return x.disasm ? 1 : -1;
+      return y.w - x.w;
+    });
+    return items;
+  }
+
+  return {rank:rank, isGnd:isGnd, coords:coords};
+})();
