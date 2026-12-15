@@ -519,10 +519,19 @@ window.MEAS = (function(){
     if (!host) return;
     host.innerHTML = '';
     document.getElementById('mpCount').textContent = items.length;
+    ['mpExportTxt','mpExportCsv','mpClear'].forEach(function(id){
+      var btn = document.getElementById(id);
+      if (!btn) return;
+      var off = items.length === 0;
+      btn.disabled = off;
+      btn.title = off ? 'مفيش قياسات تصدّرها أو تمسحها' : '';
+      btn.style.opacity = off ? '.45' : '';
+      btn.style.cursor = off ? 'not-allowed' : 'pointer';
+    });
     if (!items.length){
       var e = document.createElement('div');
       e.className = 'mpEmpty';
-      e.textContent = 'لسه ما فيه قياسات. اضغط «أضف للقياسات» من تحليل نت أو من خطوة في تسلسل الباور.';
+      e.textContent = 'لسه ما فيه قياسات. حمّل المخطط PDF الأول، وبعده البوردفيو لو موجود، أو ابدأ سجّل قراءة على طول من كارت «الخطوة التالية».';
       host.appendChild(e);
       return;
     }
