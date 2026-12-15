@@ -169,7 +169,7 @@
     </div>
     <div id="drawerBody"></div>
   </aside>
-  <script>document.getElementById('drawerClose').addEventListener('click', function(){ document.getElementById('drawer').hidden = true; });</script>
+  <script>document.getElementById('drawerClose').addEventListener('click', function(){ document.getElementById('drawer').hidden = true; if (window.__clearStageView) window.__clearStageView(); });</script>
 </main>
 <script>
 (function(){var s=document.createElement('script');
