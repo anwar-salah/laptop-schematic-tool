@@ -687,8 +687,10 @@ window.FAULT = (function(){
 
     a.series.forEach(function(s, i){
       var zero = s.zero || /^0(_|R|\b)/i.test(s.v || '');
+      var iso = zero || s.kind === 'ind' || /m(Ω|ohm)|0R|0_0|0_/i.test(s.v || '') || /(CS|SENSE|RS)\d/i.test(s.ref);
       items.push({
         cat: zero ? 'jumper' : (s.kind === 'ind' ? 'inductor' : 'series'),
+        iso: iso,
         ar: zero ? 'وصلة/مقاومة صفر أوم في مسار النت' : (s.kind === 'ind' ? 'ملف في مسار النت' : 'عنصر توالي في مسار النت'),
         ref: s.ref, value: s.v || '', other: s.to,
         coords: coords(bv, s.ref),
@@ -796,5 +798,27 @@ window.FAULT = (function(){
     return {ref:ref, pin:'', value:c.v || '', x:c.x, y:c.y, side:(c.l === 'B' ? 'B' : 'T'), reg:reg};
   }
 
-  return {rank:rank, railCoil:railCoil, isGnd:isGnd, coords:coords};
+  /* دوائر الحماية والضبط المرتبطة بالنت: ACDET / OVP / OCP / ILIM */
+  function protections(bv, pinNet, net){
+    var out = [];
+    if (!bv || !net || !bv.nets[net]) return out;
+    var seen = {};
+    (bv.nets[net] || []).forEach(function(nd){
+      var c = bv.comp[nd[0]];
+      if (!c) return;
+      Object.keys(c.n || {}).forEach(function(p){
+        var n = pinNet[nd[0] + '|' + p];
+        if (!n || n === net) return;
+        if (!/(ACDET|OVP|OCP|PROT|ILIM|DCIN_OV|ACOK|VADP_DET)/i.test(n)) return;
+        var k = nd[0] + '|' + n;
+        if (seen[k]) return;
+        seen[k] = 1;
+        out.push({ref:nd[0], pin:p, net:n, value:c.v || '',
+          why:'دائرة حماية/ضبط: ' + n + ' — لو الإشارة دي واقعة، العيب في الحماية أو المقسّم، ومش بالضرورة short على الباور.'});
+      });
+    });
+    return out.slice(0, 6);
+  }
+
+  return {rank:rank, railCoil:railCoil, protections:protections, isGnd:isGnd, coords:coords};
 })();
