@@ -102,11 +102,21 @@ window.AI = (function(){
     return out.join('\n');
   }
 
-  function schematicText(pages, budget){
-    budget = budget || 220000;
+  /* only the pages that mention the net or designator under question */
+  function schematicText(pages, budget, terms){
+    budget = budget || 60000;
+    var list = pages || [];
+    if (terms && terms.length){
+      var up = terms.map(function(t){ return String(t || '').toUpperCase(); }).filter(Boolean);
+      var hit = list.filter(function(pg){
+        var t = String(pg.t || '').toUpperCase();
+        return up.some(function(w){ return t.indexOf(w) >= 0; });
+      });
+      if (hit.length) list = hit;
+    }
     var parts = [], used = 0;
-    for (var i=0;i<pages.length;i++){
-      var t = '--- PAGE ' + pages[i].p + ' ---\n' + pages[i].t + '\n';
+    for (var i=0;i<list.length;i++){
+      var t = '--- PAGE ' + list[i].p + ' ---\n' + list[i].t + '\n';
       if (used + t.length > budget) break;
       parts.push(t); used += t.length;
     }
@@ -116,7 +126,10 @@ window.AI = (function(){
   function buildPrompt(kind, question, bv, pages){
     var head = 'You are helping a laptop board-repair technician. Answer only from the material below. '
       + 'If something is not in the material, say so instead of inventing it.\n\n';
-    var body = summarise(bv, pages) + '\n\nSCHEMATIC TEXT:\n' + schematicText(pages || []);
+    var terms = [];
+    if (question){ terms.push(question); }
+    var body = summarise(bv, pages) + '\n\nSCHEMATIC TEXT (only the pages that mention the question, if any):\n'
+      + schematicText(pages || [], 60000, terms);
     var ask;
     if (kind === 'sequence'){
       ask = 'TASK: produce the power-up sequence for this board as JSON only, no prose, no markdown fences.\n'
@@ -786,7 +799,9 @@ window.AI = (function(){
       return b;
     }
     function redraw(){ window.BOARD.draw(cv, S.bv, S.current && S.bv.comp[S.current] ? S.current : '', function(ref){ if (ref){ $('q').value = ref; doSearch(); } }); }
-    row.appendChild(b2('تكبير', function(){ window.BOARD.draw(cv, S.bv, S.current || '', null); cv.dispatchEvent(new Event('noop')); }, false));
+    row.appendChild(b2('تكبير +', function(){ window.BOARD.zoomBy(1.25); redraw(); }, false));
+    row.appendChild(b2('تصغير −', function(){ window.BOARD.zoomBy(0.8); redraw(); }, false));
+    row.appendChild(b2('إعادة الضبط', function(){ window.BOARD.reset(); redraw(); }, false));
     row.appendChild(b2('🎤 قراءة صوتية (عربي)', function(){ voice('ar-EG'); }, true));
     row.appendChild(b2('🎤 English', function(){ voice('en-US'); }, false));
     row.appendChild(b2('احفظ كمرجع بورد سليم', function(){ saveRef(); }, false));
@@ -808,14 +823,24 @@ window.AI = (function(){
     });
     cv.addEventListener('wheel', function(ev){
       ev.preventDefault();
-      var z = window.__bzoom || 1;
-      z = Math.min(8, Math.max(0.6, z * (ev.deltaY < 0 ? 1.15 : 0.87)));
-      window.__bzoom = z;
-      cv.width = 980; cv.height = 420;
-      var bb = window.BOARD.bbox(S.bv);
-      window.BOARD.draw(cv, S.bv, S.current || '', null);
+      var r0 = cv.getBoundingClientRect();
+      var cx = (ev.clientX - r0.left) * (cv.width / r0.width);
+      var cy = (ev.clientY - r0.top) * (cv.height / r0.height);
+      var z = window.BOARD.zoomAt(ev.deltaY < 0 ? 1.15 : 0.87, cx, cy, cv);
+      redraw();
       note.textContent = 'تكبير ' + Math.round(z * 100) + '%';
     }, {passive:false});
+    var drag = null;
+    cv.addEventListener('mousedown', function(ev){ drag = {x:ev.clientX, y:ev.clientY}; cv.style.cursor = 'grabbing'; });
+    window.addEventListener('mouseup', function(){ if (drag){ drag = null; cv.style.cursor = 'crosshair'; } });
+    cv.addEventListener('mousemove', function(ev){
+      if (!drag) return;
+      var r1 = cv.getBoundingClientRect();
+      var k = cv.width / r1.width;
+      window.BOARD.pan((ev.clientX - drag.x) * k, (ev.clientY - drag.y) * k);
+      drag = {x:ev.clientX, y:ev.clientY};
+      redraw();
+    });
 
     function voice(lang){
       if (!window.BOARD.speechOk()){ note.textContent = 'المتصفح ده ما بيدعمش الإدخال الصوتي — اكتب القراءة بيدك.'; return; }
@@ -944,7 +969,10 @@ window.AI = (function(){
     return t;
   }
 
-  function pKey(net, ref, pin){ return (net||'') + '|' + (ref||'') + '|' + (pin||''); }
+  function pKey(net, ref, pin, label){
+    if (window.MEAS && window.MEAS.keyOf) return window.MEAS.keyOf({ref:ref || '', net:net || '', label:label || ''});
+    return (ref || '') + '|' + (net || '') + '|' + (label || '');
+  }
 
   function srcBadge(src){
     var map = {file:'الملف', model:'الموديل', datasheet:'الداتاشيت', generic:'قالب عام'};
@@ -1037,7 +1065,13 @@ window.AI = (function(){
           window.MEAS.setPoint(v.key, pt);
         });
       }
-      if (j && j.order && j.order.length && (j.net || batch[0].net)) window.MEAS.setOrder(j.net || batch[0].net, j.order);
+      var orderNet = (j && j.net) || '';
+      if (!orderNet){
+        var counts = {};
+        batch.forEach(function(b){ if (b.net) counts[b.net] = (counts[b.net] || 0) + 1; });
+        orderNet = Object.keys(counts).sort(function(a,b){ return counts[b] - counts[a]; })[0] || '';
+      }
+      if (j && j.order && j.order.length && orderNet) window.MEAS.setOrder(orderNet, j.order);
       setAiOut(j ? 'الموديل قرأ القياس — التفاصيل على كل نقطة، وترتيب المشتبهين اتحدّث.' : ('ردّ الموديل:\n\n' + txt));
       renderPowerCard();
     } catch(e){
@@ -1195,7 +1229,7 @@ window.AI = (function(){
       tdAct.appendChild(expectedBlock({
         key:pKey(r.net, it.ref, it.pin), net:r.net, ref:it.ref, pin:it.pin || '',
         expected:it.expected || '', expSrc:it.expSrc || '', part:comp.v || ''
-      }, function(){ if (typeof verdict === 'function') {} }));
+      }, function(){ if (window.__updateStuck) window.__updateStuck(); }));
       tr.appendChild(tdAct);
       tr.appendChild(el('td','muted', it.why || ''));
       tbody.appendChild(tr);
@@ -1274,7 +1308,7 @@ window.AI = (function(){
                   result:(it.lo != null && !isNaN(v)) ? ((v >= it.lo && v <= it.hi) ? 'داخل المدى' : 'خارج المدى') : ''};
         }),
         bv: S.bv,
-        stuckNet: (function(){ var k = S.stuck; if (!k) return ''; var m2 = null; return (S.current || ''); })()
+        stuckNet: (S.stuckNet || '')
       });
     }
     var host = $('powercard');
@@ -1412,7 +1446,7 @@ window.AI = (function(){
       var actWrap = el('div');
       actWrap.style.cssText = 'margin-top:6px';
       actWrap.appendChild(expectedBlock({
-        key:pKey(r.net, '', r.stage.key), net:r.net, ref:'', pin:'', stage:r.stage.ar,
+        key:pKey(r.net, '', r.stage.key, r.stage.ar), net:r.net, ref:'', pin:'', stage:r.stage.ar,
         expected:(r.lo + '–' + r.hi + ' V'), expSrc:(r.rangeSrc === 'file' ? 'file' : 'generic'),
         part:'', suspects:(S.bv && r.net) ? window.FAULT.rank(S.bv, S.pinNet, r.net).slice(0,6).map(function(x){ return x.ref; }).join(',') : ''
       }, function(){ verdict(); }));
@@ -1433,15 +1467,13 @@ window.AI = (function(){
       inp.addEventListener('change', function(){
         var v = parseFloat(inp.value.replace(',', '.'));
         if (isNaN(v)) return;
-        window.MEAS.add({label:r.stage.ar, net:r.net || '', ref:(pt && pt.kind==='pin') ? pt.ref : (refTxt || ''), pin:(pt && pt.pin) || '',
+        window.MEAS.add({label:r.stage.ar, net:r.net || '', ref:'', pin:'',
                          lo:r.lo, hi:r.hi, unit:'V', step:r.stage.key});
-        var items = window.MEAS.items();
-        for (var k=0;k<items.length;k++){
-          if ((items[k].net||'') === (r.net||'') && items[k].step === r.stage.key){ items[k].value = inp.value; }
-        }
-        try { localStorage.setItem('schematic_measurements_v1', JSON.stringify(items)); } catch(e){}
+        var k2 = pKey(r.net, '', r.stage.key, r.stage.ar);
+        window.MEAS.setValue(k2, inp.value);
         window.MEAS.render();
         verdict();
+        if (window.__updateStuck) window.__updateStuck();
       });
       tdRead.appendChild(inp);
       tr.appendChild(tdRead);
@@ -1470,6 +1502,7 @@ window.AI = (function(){
       stuckBtn.addEventListener('click', function(ev){
         ev.stopPropagation();
         S.stuck = (S.stuck === key) ? null : key;
+        S.stuckNet = (S.stuck === key) ? (r.net || '') : '';
         openChecklist();
         verdict();
         if (S.stuck && trD.scrollIntoView) trD.scrollIntoView({block:'nearest'});
@@ -1490,7 +1523,7 @@ window.AI = (function(){
         tdVerdict.innerHTML = '';
         var v = parseFloat(inp.value.replace(',', '.'));
         var stuck = (S.stuck === key);
-        var pt = window.MEAS.getPoint(pKey(r.net, '', r.stage.key)) || {};
+        var pt = window.MEAS.getPoint(pKey(r.net, '', r.stage.key, r.stage.ar)) || {};
         if (stuck) tdVerdict.appendChild(el('span','mpBadge bad','واقف هنا'));
 
         if (pt.state === 'missing'){
@@ -1655,7 +1688,7 @@ window.AI = (function(){
       modelNote.textContent = 'بجيب الموديلات المتاحة من ' + cc.provider + '…';
       try {
         var ms = await window.AI.listModels();
-        if (!ms.length){ modelSel.hidden = true; modelNote.textContent = 'المزوّد رجّع قائمة فاضية — اكتب اسم الموديل بنفسك تحت.'; return; }
+        if (!ms.length){ modelSel.hidden = true; modelNote.textContent = 'المزوّد رجّع قائمة موديلات فاضية — اضغط «تحديث قائمة الموديلات» تاني، أو راجع صلاحية المفتاح على المزوّد.'; return; }
         window.MODEL_CACHE = window.MODEL_CACHE || {};
         window.MODEL_CACHE[cc.id + '|' + cc.provider + '|' + cc.baseUrl] = ms;
         fillModels(ms, cc);
