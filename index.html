@@ -2090,8 +2090,16 @@ window.AI = (function(){
       pt.net = ctx.net; pt.ref = ctx.ref; pt.pin = ctx.pin; pt.at = Date.now();
       if (!pt.expected && ctx.expected){ pt.expected = ctx.expected; pt.expectedSrc = ctx.expSrc; }
       window.MEAS.setPoint(ctx.key, pt);
+      var label = st === 'present' ? 'موجود' : (st === 'missing' ? 'مش موجود' : ('قراءة ' + (val || '—')));
+      var now = new Date();
+      function two(n){ return (n < 10 ? '0' : '') + n; }
+      conf.textContent = '✓ اتسجّل: ' + label + ' — ' + two(now.getHours()) + ':' + two(now.getMinutes());
+      conf.style.display = 'inline-block';
+      conf.style.borderColor = st === 'missing' ? '#6d2f2c' : '#1f6b45';
+      conf.style.background = st === 'missing' ? '#22100f' : '#0d2018';
+      conf.style.color = st === 'missing' ? '#f87171' : '#34d399';
       paint(); paintRes();
-      if (onChange) onChange(pt);
+      if (onChange){ try { onChange(pt); } catch(e){} }
       autoInterpret({key:ctx.key, net:ctx.net, ref:ctx.ref, pin:ctx.pin, stage:ctx.stage || '',
                      expected:(window.MEAS.getPoint(ctx.key) || {}).expected || ctx.expected || '',
                      state:pt.state, value:pt.value || '', suspects:ctx.suspects || ''});
@@ -2104,6 +2112,10 @@ window.AI = (function(){
     dsBtn.style.borderColor = 'var(--brand)'; dsBtn.style.color = 'var(--brand2)';
     btns.appendChild(dsBtn);
     wrap.appendChild(line); wrap.appendChild(btns);
+    var conf = el('div');
+    conf.style.cssText = 'font-size:12px;margin-top:4px;display:inline-block;padding:2px 8px;border-radius:99px;'
+      + 'border:1px solid #1f6b45;background:#0d2018;color:#34d399;font-weight:600';
+    conf.style.display = 'none';
     var res = el('div','muted');
     res.style.cssText = 'font-size:12px;margin-top:3px';
     function paintRes(){
@@ -2120,6 +2132,7 @@ window.AI = (function(){
       res.style.color = pt.state === 'missing' ? '#f87171' : '#34d399';
     }
     paintRes();
+    wrap.appendChild(conf);
     wrap.appendChild(res);
     return wrap;
   }
@@ -2393,34 +2406,45 @@ window.AI = (function(){
         if (S.stuck && trD.scrollIntoView) trD.scrollIntoView({block:'nearest'});
       });
 
+      function suspectsLine(){
+        if (!S.bv || !r.net) return null;
+        var sus = window.FAULT.rank(S.bv, S.pinNet, r.net).slice(0, 3);
+        if (!sus.length) return null;
+        var line = el('div','muted','ابدأ بـ: ');
+        sus.forEach(function(s2, i){
+          if (i) line.appendChild(document.createTextNode(' ← '));
+          line.appendChild(designatorTag(s2.ref, s2.pin, tdD));
+        });
+        return line;
+      }
       function verdict(){
         tdVerdict.innerHTML = '';
         var v = parseFloat(inp.value.replace(',', '.'));
         var stuck = (S.stuck === key);
-        if (stuck){
-          var flag = el('span','mpBadge bad','واقف هنا');
-          tdVerdict.appendChild(flag);
-        }
-        if (isNaN(v) && !stuck){ tdVerdict.appendChild(el('span','muted','—')); return; }
-        if (!isNaN(v)){
+        var pt = window.MEAS.getPoint(pKey(r.net, '', r.stage.key)) || {};
+        if (stuck) tdVerdict.appendChild(el('span','mpBadge bad','واقف هنا'));
+
+        if (pt.state === 'missing'){
+          tdVerdict.appendChild(el('span','mpBadge bad','النت مش موجود'));
+          tdVerdict.appendChild(el('div','muted','بيلغي: أي حمل أو مرحلة بعد النت ده ما ينفعش تشتغل قبل ما النت يرجع.'));
+          tdVerdict.appendChild(el('div','muted','التالي: ' + r.stage.gen));
+          var l1 = suspectsLine(); if (l1) tdVerdict.appendChild(l1);
+        } else if (pt.state === 'present'){
+          tdVerdict.appendChild(el('span','mpBadge ok','النت موجود'));
+          tdVerdict.appendChild(el('div','muted','التالي: انتقل للمرحلة اللي بعدها، والنت ده يعتبر سليم لحد ما تقيسه تحت الحمل.'));
+        } else if (!isNaN(v)){
           var ok = (v >= r.lo && v <= r.hi);
-          var b = el('span', 'mpBadge ' + (ok ? 'ok' : 'bad'), ok ? 'داخل المدى' : 'خارج المدى');
-          tdVerdict.appendChild(b);
-        }
-        if (stuck || (!isNaN(v) && (v < r.lo || v > r.hi))){
-          var nx = el('div','muted','التالي: ' + r.stage.gen);
-          tdVerdict.appendChild(nx);
-          if (stuck && S.bv && r.net){
-            var sus = window.FAULT.rank(S.bv, S.pinNet, r.net).slice(0, 3);
-            if (sus.length){
-              var line = el('div','muted','ابدأ بـ: ');
-              sus.forEach(function(s2, i){
-                if (i) line.appendChild(document.createTextNode(' ← '));
-                line.appendChild(designatorTag(s2.ref, s2.pin, tdD));
-              });
-              tdVerdict.appendChild(line);
-            }
+          tdVerdict.appendChild(el('span', 'mpBadge ' + (ok ? 'ok' : 'bad'), ok ? 'داخل المدى' : 'خارج المدى'));
+          if (!ok){
+            tdVerdict.appendChild(el('div','muted','التالي: ' + r.stage.gen));
+            var l2 = suspectsLine(); if (l2) tdVerdict.appendChild(l2);
           }
+        } else if (!stuck){
+          tdVerdict.appendChild(el('span','muted','—'));
+        }
+        if (stuck){
+          tdVerdict.appendChild(el('div','muted','التالي: ' + r.stage.gen));
+          var l3 = suspectsLine(); if (l3) tdVerdict.appendChild(l3);
         }
         tdVerdict.appendChild(stuckBtn);
       }
@@ -2832,4 +2856,4 @@ window.AI = (function(){
 })();
 
 </script></body>
-    </html>
+        </html>
