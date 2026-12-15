@@ -723,7 +723,9 @@ window.BOARD = (function(){
       }
       if (m.label){
         ctx.fillStyle = '#e9eef4'; ctx.font = '11px Consolas, monospace';
-        ctx.fillText(m.label, x + 13, y + 15);
+        var lx = Math.max(4, Math.min(W - 170, x + 13));
+        var ly = Math.max(14, Math.min(H - 6, y + 15));
+        ctx.fillText(m.label, lx, ly);
       }
       ctx.restore();
     });
