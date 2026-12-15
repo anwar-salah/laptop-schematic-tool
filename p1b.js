@@ -861,3 +861,320 @@ window.BOARD = (function(){
           listen:listen, stopListen:stopListen, speechOk:speechOk, setLastInput:setLastInput, getLastInput:getLastInput,
           toNumber:toNumber, mm:mm};
 })();
+
+/* Multi-provider AI panel. Connections live in this browser (localStorage) and are sent only to their own provider. */
+window.AI = (function(){
+  "use strict";
+  var CONN_STORE = 'schematic_ai_conns_v1';
+  var ACTIVE_STORE = 'schematic_ai_active_v1';
+  var COUNT_STORE = 'schematic_ai_calls_v1';
+  var OLD_KEY = 'schematic_gemini_key_v1';
+  var OLD_MODEL = 'schematic_gemini_model_v1';
+
+  var GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+  var DEFAULT_MODEL = 'gemini-3.1-flash-lite';
+  var SUGGESTED = ['gemini-3.1-flash-lite','gemini-3.5-flash-lite','gemini-2.5-flash-lite','gemini-2.0-flash-lite','gemini-3.8-flash'];
+
+  function read(){ try { return JSON.parse(localStorage.getItem(CONN_STORE) || '[]'); } catch(e){ return []; } }
+  function write(list){ try { localStorage.setItem(CONN_STORE, JSON.stringify(list)); } catch(e){} }
+
+  function newId(){ return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2,6); }
+
+  function geminiDefault(){
+    return {id:'gemini-default', label:'Gemini', provider:'gemini', baseUrl:GEMINI_BASE, key:'', model:DEFAULT_MODEL};
+  }
+
+  /* one-time migration from the old single Gemini key */
+  function conns(){
+    var list = read();
+    if (!list.length){
+      var k = '';
+      try { k = localStorage.getItem(OLD_KEY) || ''; } catch(e){}
+      var m = DEFAULT_MODEL;
+      try { m = localStorage.getItem(OLD_MODEL) || DEFAULT_MODEL; } catch(e){}
+      var g = geminiDefault();
+      g.key = k; g.model = m;
+      list = [g];
+      write(list);
+    }
+    return list;
+  }
+
+  function activeId(){
+    try {
+      var id = localStorage.getItem(ACTIVE_STORE);
+      if (id && conns().some(function(c){ return c.id === id; })) return id;
+    } catch(e){}
+    var first = conns()[0];
+    return first ? first.id : '';
+  }
+  function setActive(id){ try { localStorage.setItem(ACTIVE_STORE, id); } catch(e){} }
+
+  function active(){
+    var list = conns(), id = activeId();
+    for (var i=0;i<list.length;i++) if (list[i].id === id) return list[i];
+    return list[0] || null;
+  }
+
+  function saveConn(c){
+    var list = conns();
+    if (!c.id) c.id = newId();
+    var found = false;
+    for (var i=0;i<list.length;i++) if (list[i].id === c.id){ list[i] = c; found = true; }
+    if (!found) list.push(c);
+    write(list);
+    setActive(c.id);
+    return c;
+  }
+  function delConn(id){
+    var list = conns().filter(function(c){ return c.id !== id; });
+    if (!list.length) list = [geminiDefault()];
+    write(list);
+    if (activeId() === id) setActive(list[0].id);
+  }
+
+  function today(){ var d = new Date(); return d.getFullYear()+'-'+(d.getMonth()+1)+'-'+d.getDate(); }
+  function callsToday(){
+    try { var c = JSON.parse(localStorage.getItem(COUNT_STORE)||'{}'); return (c.day===today()? c.n : 0); } catch(e){ return 0; }
+  }
+  function bumpCalls(){
+    try {
+      var c = JSON.parse(localStorage.getItem(COUNT_STORE)||'{}');
+      if (c.day !== today()) c = {day:today(), n:0};
+      c.n = (c.n||0)+1;
+      localStorage.setItem(COUNT_STORE, JSON.stringify(c));
+    } catch(e){}
+  }
+
+  function hasKey(){ var c = active(); return !!(c && c.key); }
+
+  function base(c){
+    var b = (c.baseUrl || (c.provider === 'gemini' ? GEMINI_BASE : '')).replace(/\/+$/, '');
+    return b;
+  }
+
+  function summarise(bv, pages){
+    var out = [];
+    if (bv){
+      out.push('BOARDVIEW (GENCAD): ' + bv.count.comps + ' components, ' + bv.count.nets + ' nets, ' + bv.count.pins + ' pins, coordinates: ' + (bv.hasCoords ? 'yes' : 'no'));
+      var rails = Object.keys(bv.nets).filter(function(n){ return n.charAt(0) === '+'; })
+        .sort(function(a,b){ return bv.nets[b].length - bv.nets[a].length; }).slice(0,40);
+      out.push('TOP RAILS (name: pad count):');
+      rails.forEach(function(n){ out.push('  ' + n + ': ' + bv.nets[n].length); });
+    }
+    if (pages && pages.length) out.push('SCHEMATIC PAGES: ' + pages.length);
+    return out.join('\n');
+  }
+
+  /* only the pages that mention the net or designator under question */
+  function schematicText(pages, budget, terms){
+    budget = budget || 60000;
+    var list = pages || [];
+    if (terms && terms.length){
+      var up = terms.map(function(t){ return String(t || '').toUpperCase(); }).filter(Boolean);
+      var hit = list.filter(function(pg){
+        var t = String(pg.t || '').toUpperCase();
+        return up.some(function(w){ return t.indexOf(w) >= 0; });
+      });
+      if (hit.length) list = hit;
+    }
+    var parts = [], used = 0;
+    for (var i=0;i<list.length;i++){
+      var t = '--- PAGE ' + list[i].p + ' ---\n' + list[i].t + '\n';
+      if (used + t.length > budget) break;
+      parts.push(t); used += t.length;
+    }
+    return parts.join('\n');
+  }
+
+  function buildPrompt(kind, question, bv, pages){
+    var head = 'You are helping a laptop board-repair technician. Answer only from the material below. '
+      + 'If something is not in the material, say so instead of inventing it.\n\n';
+    var terms = [];
+    if (question){ terms.push(question); }
+    var body = summarise(bv, pages) + '\n\nSCHEMATIC TEXT (only the pages that mention the question, if any):\n'
+      + schematicText(pages || [], 60000, terms);
+    var ask;
+    if (kind === 'sequence'){
+      ask = 'TASK: produce the power-up sequence for this board as JSON only, no prose, no markdown fences.\n'
+        + 'Format: [{"stage":1,"rail":"...","net":"...","ref":"...","pin":"...","expected":"3.3 V","measure":"...","failures":"..."}]\n'
+        + 'Stages must follow the board: VIN and protection, charger, always-on rails, EC, SLP_S4#, SLP_S3#, VCORE, PLTRST#. '
+        + 'Use real designators and net names from the material. Use "GENERIC" in a field when the material does not give it.';
+    } else {
+      ask = 'QUESTION FROM THE TECHNICIAN: ' + question + '\n\nAnswer in Arabic, technical terms in English, and cite the page number(s) you used.';
+    }
+    return head + body + '\n\n' + ask;
+  }
+
+  function buildModelPrompt(boardModel){
+    return 'You are helping a laptop board-repair technician who has NO schematic and NO boardview for this board.\n'
+      + 'BOARD MODEL: ' + boardModel + '\n\n'
+      + 'TASK: from your own knowledge of this board model and of typical laptop power sequencing, produce the power-up sequence as JSON only, no prose, no markdown fences.\n'
+      + 'Format: [{"stage":1,"stageName":"...","rail":"...","net":"...","ref":"...","pin":"...","expected":"3.3 V","measure":"...","failures":"...","confidence":"high|low"}]\n'
+      + 'Rules: use "UNKNOWN" for any designator, net name or pin you are not sure about. Never invent a page number or a test-point coordinate. '
+      + 'Set confidence to "high" only for generic sequencing rules that apply to nearly every board; use "low" for anything specific to this model you are unsure of.';
+  }
+
+  function buildFaultPrompt(kind, ctx){
+    var head = 'You are helping a laptop board-repair technician. Ground every answer in the material below. '
+      + 'If something is not in the material, say it is not in the file instead of inventing it.\n\n';
+    var body = 'RAIL: ' + (ctx.net || 'غير معروف') + '\n'
+      + 'STAGE: ' + (ctx.stage || '') + '\n'
+      + 'EXPECTED: ' + (ctx.expected || '') + '\n'
+      + 'HIS READING: ' + (ctx.reading || 'لم يكتب قراءة') + '\n'
+      + 'BOARDVIEW: ' + (ctx.bvSummary || 'لا يوجد بوردفيو محمّل') + '\n'
+      + 'RANKED SUSPECTS FROM THE FILE:\n' + (ctx.suspects || 'لا يوجد') + '\n'
+      + (ctx.pages ? ('SCHEMATIC EXCERPT:\n' + ctx.pages + '\n') : 'SCHEMATIC: not loaded\n');
+    var ask;
+    if (kind === 'rank') ask = 'TASK: re-rank these suspect points by how likely each one is to be the cause of this reading. '
+      + 'Answer in Arabic with technical terms in English, as a short numbered list: designator, what to measure, and the value you expect. '
+      + 'You may reorder or add a point, but say clearly when a point is your own judgement and not from the file.';
+    else if (kind === 'explain') ask = 'TASK: explain what this reading means on this rail, in Arabic with technical terms in English, in 4 lines max, then one line starting with "الخطوة التالية:".';
+    else ask = 'TASK: propose the next measurement step for this rail, in Arabic with technical terms in English, in 3 lines max.';
+    return head + body + '\n' + ask;
+  }
+
+  function buildComponentGuessPrompt(ctx){
+    var head = 'You are helping a laptop board-repair technician find the faulty component. '
+      + 'Everything under FILE DATA comes from his schematic/boardview. Everything you conclude is your own judgement and must be labelled as such.\n\n';
+    var body = 'RAIL: ' + (ctx.net || 'غير معروف') + '\n'
+      + 'STAGE: ' + (ctx.stage || '') + '\n'
+      + 'EXPECTED ON THIS RAIL: ' + (ctx.expected || '') + '\n'
+      + 'BOARDVIEW: ' + (ctx.bvSummary || 'لا يوجد بوردفيو') + '\n'
+      + 'HIS READINGS SO FAR:\n' + (ctx.reading || 'لسه ما قاسش') + '\n'
+      + 'SUSPECTS RANKED FROM THE FILE (this order is the file order, do not claim it is yours):\n' + (ctx.suspects || 'لا يوجد') + '\n';
+    var ask = 'TASK: give your best guess at the faulty component. Answer in Arabic with technical terms in English: '
+      + 'a numbered ranking of at most 3 designators, each with (a) the designator and pin, (b) why you picked it, '
+      + '(c) the measurement that would confirm or rule it out, and the value you expect. '
+      + 'End with one line starting with "حدود الاجتهاد:" saying what you could not check.';
+    return head + body + '\n' + ask;
+  }
+
+  function buildDatasheetPrompt(part, net, pin){
+    return 'Find the manufacturer datasheet for the part number "' + (part || '') + '".\n'
+      + 'Board context: the part sits on net ' + (net || 'unknown') + (pin ? (' at pin ' + pin) : '') + '.\n\n'
+      + 'TASK: state the expected voltage or range for that pin/rail as the datasheet specifies it. Answer as JSON only, no prose:\n'
+      + '{"found":true|false,"expected":"3.3 V","what":"VCC pin supply range","sourceName":"<datasheet title>","sourceUrl":"<link>","page":"12","confidence":"high|low","note":"..."}\n'
+      + 'Rules: search the web when you can. Never invent a number: if you cannot confirm it from a real datasheet, return {"found":false,"note":"<why>"}. '
+      + 'Put the datasheet link you actually used in sourceUrl.';
+  }
+
+  function buildReadingPrompt(batch){
+    var lines = batch.map(function(b, i){
+      return (i+1) + ') key=' + b.key + ' | rail=' + (b.net || '?') + ' | point=' + (b.ref || b.stage || '?')
+        + (b.pin ? (':' + b.pin) : '') + ' | expected=' + (b.expected || 'غير معروف')
+        + ' | recorded=' + (b.state === 'present' ? 'موجود' : b.state === 'missing' ? 'مش موجود' : ('قراءة ' + (b.value || '')))
+        + (b.suspects ? (' | suspects=' + b.suspects) : '');
+    }).join('\n');
+    return 'You are helping a laptop board-repair technician interpret measurements. Ground every answer in the material below; '
+      + 'if something is not in the material, say so instead of inventing it.\n\n'
+      + 'MEASUREMENTS RECORDED:\n' + lines + '\n\n'
+      + 'TASK: for each measurement say (1) what it rules out, (2) what stays suspect, (3) the next measurement to take. '
+      + 'Then re-order the suspect designators of that rail, most likely cause first. '
+      + 'Answer in Arabic with technical terms in English, as JSON only, no prose:\n'
+      + '{"net":"<rail>","verdicts":[{"key":"<the key above>","rulesOut":"...","staysSuspect":"...","next":"..."}],"order":["REF1","REF2"]}';
+  }
+
+  function httpErr(res, msg, model){
+    if (res.status === 404) return new Error('NO_MODEL: ' + (model || '') + ' — ' + msg);
+    if (res.status === 400 || res.status === 401 || res.status === 403) return new Error('BAD_KEY: ' + msg);
+    if (res.status === 429) return new Error('QUOTA: ' + msg);
+    return new Error('HTTP_' + res.status + ': ' + msg);
+  }
+
+  async function listModels(){
+    var c = active();
+    if (!c || !c.key) throw new Error('NO_KEY');
+    var res, url;
+    if (c.provider === 'gemini'){
+      url = base(c) + '/models?pageSize=200';
+      try { res = await fetch(url, {headers:{'x-goog-api-key': c.key}}); } catch(e){ throw new Error('NETWORK'); }
+      if (!res.ok){ var m=''; try { var j = await res.json(); m = (j.error && j.error.message) || ''; } catch(e){} throw httpErr(res, m, c.model); }
+      var data = await res.json();
+      return (data.models || []).filter(function(x){ return (x.supportedGenerationMethods||[]).indexOf('generateContent') >= 0; })
+        .map(function(x){ return String(x.name||'').replace(/^models\//,''); });
+    }
+    url = base(c) + '/models';
+    try { res = await fetch(url, {headers:{'Authorization':'Bearer ' + c.key}}); } catch(e){ throw new Error('NETWORK'); }
+    if (!res.ok){ var m2=''; try { var j2 = await res.json(); m2 = (j2.error && (j2.error.message||j2.error)) || ''; } catch(e){} throw httpErr(res, String(m2), c.model); }
+    var d2 = await res.json();
+    var arr = d2.data || d2.models || [];
+    return arr.map(function(x){ return String(x.id || x.name || ''); }).filter(function(x){ return !!x; });
+  }
+
+  async function callGrounded(text){
+    var c = active();
+    if (!c || !c.key) throw new Error('NO_KEY');
+    if (c.provider !== 'gemini') return await call(text);
+    var res;
+    try {
+      res = await fetch(base(c) + '/models/' + encodeURIComponent(c.model) + ':generateContent', {
+        method:'POST',
+        headers:{'Content-Type':'application/json','x-goog-api-key': c.key},
+        body: JSON.stringify({contents:[{parts:[{text:text}]}], tools:[{google_search:{}}], generationConfig:{temperature:0.1, maxOutputTokens:2048}})
+      });
+    } catch(e){ throw new Error('NETWORK'); }
+    if (!res.ok){ var m=''; try { var j = await res.json(); m = (j.error && j.error.message) || ''; } catch(e){} throw httpErr(res, m, c.model); }
+    var data = await res.json();
+    var cand = (data.candidates && data.candidates[0]) || {};
+    var parts = (cand.content && cand.content.parts) || [];
+    var out = parts.map(function(p){ return p.text || ''; }).join('\n').trim();
+    var links = [];
+    var gm = cand.groundingMetadata || {};
+    (gm.groundingChunks || []).forEach(function(ch){ if (ch.web && ch.web.uri) links.push(ch.web.uri); });
+    bumpCalls();
+    return out + (links.length ? ('\n[grounding] ' + links.slice(0,3).join(' ')) : '');
+  }
+
+  async function call(text){
+    var c = active();
+    if (!c || !c.key) throw new Error('NO_KEY');
+    if (!c.model) throw new Error('NO_MODEL: (فاضي) — اكتب اسم الموديل في الإعدادات');
+    var res, body;
+    if (c.provider === 'gemini'){
+      try {
+        res = await fetch(base(c) + '/models/' + encodeURIComponent(c.model) + ':generateContent', {
+          method:'POST',
+          headers:{'Content-Type':'application/json','x-goog-api-key': c.key},
+          body: JSON.stringify({contents:[{parts:[{text:text}]}], generationConfig:{temperature:0.2, maxOutputTokens:4096}})
+        });
+      } catch(e){ throw new Error('NETWORK'); }
+      if (!res.ok){ var m=''; try { var j = await res.json(); m = (j.error && j.error.message) || ''; } catch(e){} throw httpErr(res, m, c.model); }
+      var data = await res.json();
+      var cand = data.candidates && data.candidates[0];
+      var parts = (cand && cand.content && cand.content.parts) || [];
+      bumpCalls();
+      return parts.map(function(p){ return p.text || ''; }).join('\n').trim();
+    }
+    /* OpenAI-compatible: POST {base}/chat/completions */
+    try {
+      res = await fetch(base(c) + '/chat/completions', {
+        method:'POST',
+        headers:{'Content-Type':'application/json','Authorization':'Bearer ' + c.key},
+        body: JSON.stringify({model:c.model, temperature:0.2, messages:[{role:'user', content:text}]})
+      });
+    } catch(e){ throw new Error('NETWORK'); }
+    if (!res.ok){ var m2=''; try { var j2 = await res.json(); m2 = (j2.error && (j2.error.message || j2.error)) || ''; } catch(e){} throw httpErr(res, String(m2), c.model); }
+    var d2 = await res.json();
+    var ch = d2.choices && d2.choices[0];
+    var content = (ch && ch.message && ch.message.content) || (ch && ch.text) || '';
+    bumpCalls();
+    return String(content).trim();
+  }
+
+  function errText(e){
+    var m = String(e && e.message || e);
+    if (m.indexOf('NO_KEY') === 0) return 'ما فيه مفتاح محفوظ للاتصال المختار. ضيف المفتاح في الإعدادات — باقي الأداة شغالة عادي بدونه.';
+    if (m.indexOf('BAD_KEY') === 0) return 'المفتاح مرفوض أو مش مفعّل للموديل ده عند المزوّد. راجع المفتاح وعنوان الـ endpoint.';
+    if (m.indexOf('NO_MODEL') === 0) return 'الموديل مش متاح على الاتصال ده. اضغط «تحقق من الموديلات المتاحة» واختار واحد، أو اكتب اسم الموديل الصح. (' + m.slice(10, 90) + ')';
+    if (m.indexOf('QUOTA') === 0) return 'تجاوزت حصة الاستخدام أو حدود الدقيقة على المفتاح ده. استنى أو غيّر الاتصال.';
+    if (m.indexOf('NETWORK') === 0) return 'ما قدرتش أوصل لمزوّد الموديل (شبكة، حجب، أو عنوان endpoint غلط).';
+    return 'خطأ من الخدمة: ' + m;
+  }
+
+  return {conns:conns, active:active, activeId:activeId, setActive:setActive, saveConn:saveConn, delConn:delConn,
+          newId:newId, geminiDefault:geminiDefault, GEMINI_BASE:GEMINI_BASE,
+          hasKey:hasKey, call:call, listModels:listModels, buildPrompt:buildPrompt, buildModelPrompt:buildModelPrompt,
+          buildFaultPrompt:buildFaultPrompt, buildComponentGuessPrompt:buildComponentGuessPrompt, buildDatasheetPrompt:buildDatasheetPrompt, buildReadingPrompt:buildReadingPrompt, callGrounded:callGrounded, summarise:summarise, errText:errText,
+          SUGGESTED:SUGGESTED, DEFAULT_MODEL:DEFAULT_MODEL, callsToday:callsToday};
+})();
