@@ -293,6 +293,127 @@ window.BVBDV = (function(){
   return {detect:detect, parse:parse, decode:decode};
 })();
 
+/* CST boardview (the binary format that ends with a "CPad" pin section).
+   Structure follows the documented OpenBoardView reader: little-endian shorts,
+   a part table, a net name table, then the CPad pin table. Coordinates in mils. */
+window.BVCST = (function(){
+  "use strict";
+
+  function i16(b, o){ return ((b[o] | (b[o + 1] << 8)) << 16) >> 16; }
+  function str(b, o, len){
+    var s = '';
+    for (var i = 0; i < len && o + i < b.length; i++){
+      var c = b[o + i];
+      if (!c) break;
+      s += String.fromCharCode(c);
+    }
+    return s;
+  }
+  function indexOfTag(b, tag, from){
+    var n = b.length - tag.length;
+    for (var i = from || 0; i <= n; i++){
+      var ok = true;
+      for (var j = 0; j < tag.length; j++){ if (b[i + j] !== tag.charCodeAt(j)){ ok = false; break; } }
+      if (ok) return i;
+    }
+    return -1;
+  }
+
+  function detect(bytes){
+    var b = bytes;
+    if (!b || b.length < 32) return false;
+    if (indexOfTag(b, 'CDevice', 0) < 0 || indexOfTag(b, 'CDevice', 0) > 24) return false;
+    return indexOfTag(b, 'CPad', 0) >= 0;
+  }
+
+  function parse(bytes){
+    var b = bytes;
+    if (!detect(b)) throw new Error('مش ملف CST معروف.');
+    var numParts = i16(b, 0);
+    if (!(numParts > 0 && numParts < 20000)) throw new Error('عدد الأجزاء في الترويسة غير منطقي.');
+    var p = 6;
+    var secLen = i16(b, p); p += 2;
+    var secName = str(b, p, secLen); p += secLen;
+
+    var comps = {}, parts = [], i, nl, nm, layer;
+    for (i = 0; i < numParts; i++){
+      nl = b[p]; p += 1;
+      nm = str(b, p, nl); p += nl;
+      p += 4;
+      layer = b[p]; p += 1;
+      p += 6;
+      if (!nm) nm = 'P' + (i + 1);
+      var side = (layer === 0x01) ? 'B' : 'T';
+      comps[nm] = {x: 0, y: 0, l: side, r: 0, shape: '', v: '', p: '', m: '', n: {}, _sx: 0, _sy: 0, _c: 0};
+      parts.push(nm);
+    }
+
+    /* net table: the count sits in the last two bytes of the part block, the
+       names start at the next byte. The first entry is usually an empty name. */
+    var numNets = i16(b, p - 2);
+    if (!(numNets > 0 && numNets < 100000)) throw new Error('عدد النتات في الترويسة غير منطقي.');
+    var netNames = [], nl2, name2;
+    for (i = 0; i < numNets; i++){
+      nl2 = b[p]; p += 1;
+      name2 = str(b, p, nl2);
+      netNames.push(name2);
+      p += nl2;
+    }
+
+    /* CPad section: 8-byte header (pin count in the first two bytes), the tag, then the pins */
+    var cp = indexOfTag(b, 'CPad', p);
+    if (cp < 0) throw new Error('مفيش قسم CPad في الملف.');
+    p = cp - 8;
+    var numPins = i16(b, p);
+    if (!(numPins > 0 && numPins < 2000000)) throw new Error('عدد الأرجل في قسم CPad غير منطقي.');
+    p += 12;
+
+    var nets = {}, pinCount = 0, unknown = 0, xs = [], ys = [];
+    for (i = 0; i < numPins; i++){
+      if (p + 16 > b.length) break;
+      var partId = i16(b, p); p += 2;
+      var probe = i16(b, p); p += 2;
+      var netId = i16(b, p); p += 2;
+      var x = i16(b, p); p += 2;
+      var y = i16(b, p); p += 2;
+      p += 2; /* shape id */
+      p += 4; /* unused */
+      var cname = (partId >= 0 && parts[partId]) ? parts[partId] : null;
+      var net = (netId >= 0 && netId < netNames.length) ? netNames[netId] : '';
+      var pinName = String(probe);
+      if (cname){
+        var c = comps[cname];
+        c.n[pinName] = [x, y];
+        c._sx += x; c._sy += y; c._c++;
+        c.x = c._sx / c._c; c.y = c._sy / c._c;
+      } else {
+        unknown++;
+      }
+      xs.push(x); ys.push(y);
+      if (net && net !== 'NC'){
+        if (!nets[net]) nets[net] = [];
+        if (cname) nets[net].push([cname, pinName]);
+        pinCount++;
+      }
+    }
+
+    Object.keys(comps).forEach(function(r){ delete comps[r]._sx; delete comps[r]._sy; delete comps[r]._c; });
+    var withCoords = 0;
+    Object.keys(comps).forEach(function(r){ if (comps[r].x || comps[r].y) withCoords++; });
+    if (!Object.keys(comps).length || !pinCount) throw new Error('اتقرأ الهيدر لكن مفيش أرجل مفهومة.');
+    var span = xs.length ? (Math.max.apply(null, xs) - Math.min.apply(null, xs)) : 0;
+    return {
+      comp: comps, nets: nets, tp: [],
+      count: {comps: Object.keys(comps).length, nets: Object.keys(nets).length, pins: pinCount},
+      hasCoords: withCoords > 0, units: 'mil',
+      unitNote: 'الإحداثيات بالـ mil زي ما هي في الملف. الملف مش فيه قسم نقاط قياس (' + (unknown ? unknown + ' رجل بدون مكوّن. ' : '') + 'عرض اللوح ' + Math.round(span) + ' mil).',
+      format: 'CST (ثنائي)'
+    };
+  }
+
+  return {detect: detect, parse: parse};
+})();
+
 /* GENCAD boardview parser + net analysis. Runs fully in the browser. */
 window.hasToken = function(text, token){
   var t = String(token == null ? '' : token).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -434,7 +555,8 @@ window.BVLib = (function(){
     read: ['GENCAD نصي (.cad، .txt) — مقروء ومتحقق على ملفات حقيقية',
            'BRDOUT / Great Guo نصي (.GR و .brd نصي) — مقروء ومتحقق على ملفات حقيقية',
            'BVR نصي (BVRAW_FORMAT_1) — مقروء ومتحقق على ملف حقيقي',
-           'Landrex BDV (dd:1.3، مشفّر نصيًا) — مقروء ومتحقق على ملف حقيقي'],
+           'Landrex BDV (dd:1.3، مشفّر نصيًا) — مقروء ومتحقق على ملف حقيقي',
+           'CST ثنائي (قسم CPad) — مقروء ومتحقق على ملف حقيقي'],
     notRead: ['TestLink (.tvw) — ثنائي بنصوص مشفّرة؛ بنشخّصه وبنقول إنه مش مقروء',
               'Landrex (.pcb / .bdv) — ثنائي، مش مقروء لسه',
               'FZ (.fz / .fz2) — ثنائي، مش مقروء لسه',
