@@ -883,7 +883,11 @@ window.AI = (function(){
       var n = 0;
       (function tick(){
         if (window.pdfjsLib){
-          try { pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js'; } catch(e){}
+          try {
+            pdfjsLib.GlobalWorkerOptions.workerSrc = (location.protocol === 'file:')
+              ? 'vendor/pdf.worker.min.js'
+              : 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/legacy/build/pdf.worker.min.js';
+          } catch(e){}
           return res();
         }
         if (++n > 300) return rej(new Error('محرك PDF مش محمّل. افتح الصفحة وأنت متصل بالإنترنت، أو استخدم النسخة الأوفلاين.'));
