@@ -1547,7 +1547,7 @@
     S.__rows = rows;
     var mdet = el('details');
     mdet.style.marginTop = '12px';
-    mdet.appendChild(el('summary', null, 'تسلسل من معرفة الموديل (اختياري — لو الملف ناقص)'));
+    mdet.appendChild(el('summary', null, 'تسلسل من معرفة الموديل — لما الملف ما يغطيش المرحلة'));
     var mhost = el('div');
     mdet.appendChild(mhost);
     host.appendChild(mdet);
@@ -1804,7 +1804,7 @@
 
     var h = el('div');
     h.style.cssText = 'font-weight:600;font-size:16px;margin-bottom:4px';
-    h.textContent = 'مساعد الموديل (اختياري)';
+    h.textContent = 'مساعد الموديل — بيسأل الموديل، مش بيقرا من الملف';
     host.appendChild(h);
     host.appendChild(el('div','muted','الاتصالات والمفاتيح بتتخزن في المتصفح ده بس، وكل اتصال بيتبعت لمزوّده هو. ما فيه مفتاح مضمّن في الأداة، وكل حاجة تانية شغالة من غيره.'));
 
