@@ -95,6 +95,13 @@ window.BVLib = (function(){
   }
 
   // identify a non-GENCAD boardview so we can say honestly what it is
+  var FORMATS = {
+    read: ['GENCAD نصي (.cad، .txt) — ده اللي بنقراه'],
+    notRead: ['.tvw (Tebo/boardview) — ملف ثنائي محتاج مواصفة مش معانا',
+              '.brd / .bv / .pcb (BV/Boardview) — ثنائي كمان',
+              '.gr / Gerber — رسومات طبقات، مش بوردفيو']
+  };
+  function formats(){ return FORMATS; }
   function identify(text){
     var head = text.slice(0, 200);
     if (head.indexOf('BRDOUT:') >= 0 || head.indexOf('GREAT_GUO') >= 0) return 'BRDOUT / Great Guo (نص)';
@@ -192,7 +199,7 @@ window.BVLib = (function(){
   }
 
   return {parseGenCAD:parseGenCAD, identify:identify, pinNetIndex:pinNetIndex,
-          analyse:analyse, measurePoint:measurePoint, classify:classify, family:family, isGnd:isGnd};
+          analyse:analyse, measurePoint:measurePoint, classify:classify, family:family, isGnd:isGnd, formats:formats};
 })();
 
 /* inferred power sequence from enable pins + named signals (no AI) */
