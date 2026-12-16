@@ -35,6 +35,7 @@
     });
   }
 
+  function seqCardRefresh(){ try { if (window.SEQCARD) window.SEQCARD.render(); } catch(e){} }
   function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
   function rxEsc(s){ return String(s).replace(/[.*+?^${}()|[\]\\]/g,'\\$&'); }
   function hi(s, t){
@@ -67,6 +68,7 @@
   // ---------------- PDF ----------------
   async function loadPdf(file){
     $('out').innerHTML = '';
+    try { if (window.SEQCARD) window.SEQCARD.clear(); } catch(e){}
     $('barwrap').hidden = false;
     setStatus('جاري قراءة ' + esc(file.name) + ' …');
     var buf = await file.arrayBuffer();
@@ -103,7 +105,7 @@
     $('searchcard').hidden = false;
     refreshStatus();
     renderChips();
-    renderPowerCard();
+    renderPowerCard(); seqCardRefresh();
     renderAiCard();
     $('q').value = ''; $('q').focus();
   }
@@ -133,7 +135,7 @@
         $('bvName').textContent = file.name + ' — ' + kind;
         setStatus('اتقرأ بصيغة ' + esc(kind) + ': ' + S.bv.count.comps + ' مكوّن · ' + S.bv.count.nets + ' نت · ' + S.bv.count.pins + ' رجل'
           + (S.bv.tp && S.bv.tp.length ? (' · ' + S.bv.tp.length + ' نقطة قياس') : '') + '. ' + esc(S.bv.unitNote || ''));
-        refreshStatus(); $('searchcard').hidden = false; renderChips(); renderAiCard(); renderPowerCard();
+        refreshStatus(); $('searchcard').hidden = false; renderChips(); renderAiCard(); renderPowerCard(); seqCardRefresh();
         if ($('q').value.trim()) doSearch();
         stateLine('البوردفيو اتقرأ بصيغة ' + kind + '.');
         return;
@@ -150,7 +152,7 @@
         $('bvName').textContent = file.name + ' — ' + kind;
         setStatus('اتقرأ بصيغة ' + esc(kind) + ': ' + S.bv.count.comps + ' مكوّن · ' + S.bv.count.nets + ' نت · ' + S.bv.count.pins + ' رجل'
           + (S.bv.tp && S.bv.tp.length ? (' · ' + S.bv.tp.length + ' نقطة قياس') : '') + '. ' + esc(S.bv.unitNote || ''));
-        refreshStatus(); $('searchcard').hidden = false; renderChips(); renderAiCard(); renderPowerCard();
+        refreshStatus(); $('searchcard').hidden = false; renderChips(); renderAiCard(); renderPowerCard(); seqCardRefresh();
         if ($('q').value.trim()) doSearch();
         stateLine('البوردفيو اتقرأ بصيغة ' + kind + '.');
         return;
@@ -167,7 +169,7 @@
         $('bvName').textContent = file.name + ' — ' + kind;
         setStatus('اتقرأ بصيغة ' + esc(kind) + ': ' + S.bv.count.comps + ' مكوّن · ' + S.bv.count.nets + ' نت · ' + S.bv.count.pins + ' رجل'
           + (S.bv.tp && S.bv.tp.length ? (' · ' + S.bv.tp.length + ' نقطة قياس') : '') + '.');
-        refreshStatus(); $('searchcard').hidden = false; renderChips(); renderAiCard(); renderPowerCard();
+        refreshStatus(); $('searchcard').hidden = false; renderChips(); renderAiCard(); renderPowerCard(); seqCardRefresh();
         if ($('q').value.trim()) doSearch();
         stateLine('البوردفيو اتقرأ بصيغة ' + kind + '.');
         return;
@@ -185,7 +187,7 @@
         setStatus('اتقرأ بصيغة ' + esc(kind) + ': ' + S.bv.count.comps + ' مكوّن · ' + S.bv.count.nets + ' نت · ' + S.bv.count.pins + ' رجل'
           + (S.bv.tp && S.bv.tp.length ? (' · ' + S.bv.tp.length + ' نقطة قياس') : '')
           + '. ' + esc(S.bv.unitNote || ''));
-        refreshStatus(); $('searchcard').hidden = false; renderChips(); renderAiCard(); renderPowerCard();
+        refreshStatus(); $('searchcard').hidden = false; renderChips(); renderAiCard(); renderPowerCard(); seqCardRefresh();
         if ($('q').value.trim()) doSearch();
         stateLine('البوردفيو اتقرأ بصيغة ' + kind + '.');
         return;
@@ -224,7 +226,7 @@
       $('searchcard').hidden = false;
       renderChips();
       renderAiCard();
-      renderPowerCard();
+      renderPowerCard(); seqCardRefresh();
       if ($('q').value.trim()) doSearch();
     } catch(e){
       $('bvName').textContent = file.name;
@@ -870,7 +872,7 @@
   function renderModelOnly(host){
     var h = el('div');
     h.style.cssText = 'font-weight:600;font-size:16px;margin-bottom:6px';
-    h.textContent = 'تسلسل الباور — من معرفة الموديل';
+    h.textContent = 'مراحل من معرفة الموديل';
     host.appendChild(h);
     host.appendChild(el('div','muted','اكتب موديل البورد واضغط الزر. اللي يرجع من الموديل بيتحط في قسم لوحده تحت، ومكتوب عليه إنه غير مؤكد، ومش بيتخلط مع أي حاجة من ملف.'));
 
@@ -900,7 +902,7 @@
   function renderGenericSequence(box, title){
     var wrap = el('div');
     wrap.style.cssText = 'margin-top:10px';
-    wrap.appendChild(el('div', null, title || 'التسلسل العام لأجهزة اللابتوب (من غير بيانات موديل)'));
+    wrap.appendChild(el('div', null, title || 'ترتيب فحص عام للمراحل (من غير بيانات موديل)'));
     var tb = el('table');
     tb.innerHTML = '<thead><tr><th>#</th><th>المرحلة</th><th>النت المتوقع</th><th>المفروض</th><th>لو فشلت</th></tr></thead>';
     var tbody = el('tbody');
@@ -924,25 +926,25 @@
     if (!box) return;
     box.innerHTML = '';
     if (!m){
-      box.appendChild(el('div','muted','اكتب موديل البورد الأول، أو شوف التسلسل العام تحت.'));
+      box.appendChild(el('div','muted','اكتب موديل البورد الأول، أو شوف ترتيب الفحص العام تحت.'));
       renderGenericSequence(box);
-      stateLine('مفيش موديل مكتوب — عرضت التسلسل العام.');
+      stateLine('مفيش موديل مكتوب — عرضت ترتيب الفحص العام.');
       return;
     }
     var looks = /[A-Z]{2,4}[- ]?[A-Z0-9]{3,}/i.test(m) || /\d{3,}/.test(m);
     var head = el('div');
     head.style.cssText = 'margin-top:10px;border:1px solid #2a4a63;background:#0f2030;border-radius:9px;padding:8px 10px;font-size:13px';
     head.appendChild(el('b', null, 'الموديل اللي كتبته: ' + m));
-    head.appendChild(el('div','muted', looks ? 'شكله رقم بورد — هجرب أشوف عنده حاجة.' : 'مش شكله رقم بورد معروف (زي LA-G891P أو NM-C101) — هعرض التسلسل العام.'));
+    head.appendChild(el('div','muted', looks ? 'شكله رقم بورد — هجرب أشوف عنده حاجة.' : 'مش شكله رقم بورد معروف (زي LA-G891P أو NM-C101) — هعرض ترتيب الفحص العام.'));
     box.appendChild(head);
     stateLine('بجرّب الموديل: ' + m);
-    renderGenericSequence(box, 'التسلسل العام — متاح على طول');
+    renderGenericSequence(box, 'ترتيب الفحص العام — متاح على طول');
     if (!window.AI || !window.AI.hasKey()){
       var noKey = el('div');
       noKey.style.cssText = 'margin-top:10px;border:1px solid #6b5320;background:#1d1a10;border-radius:9px;padding:8px 10px;font-size:13px;color:#e8d9b5';
-      noKey.textContent = 'مفيش اتصال موديل مضبوط (مفتاح من الإعدادات)، فمفيش اقتراح خاص بالموديل ده. اللي فوق هو التسلسل العام، وشغال من غير إنترنت.';
+      noKey.textContent = 'مفيش اتصال موديل مضبوط (مفتاح من الإعدادات)، فمفيش اقتراح خاص بالموديل ده. اللي فوق هو ترتيب فحص عام، وشغال من غير إنترنت.';
       box.appendChild(noKey);
-      stateLine('عرضت التسلسل العام — مفيش مفتاح موديل.');
+      stateLine('عرضت ترتيب الفحص العام — مفيش مفتاح موديل.');
       return;
     }
     var wait = el('div','muted','بسأل الموديل عن ' + m + '…');
@@ -962,20 +964,20 @@
         box.appendChild(w2);
         var keep = $('modelOnlyBox');
         renderModelRowsInto(w2, rows, text);
-        stateLine('الموديل رجّع ' + rows.length + ' صف لـ ' + m + ' — فوق التسلسل العام.');
+        stateLine('الموديل رجّع ' + rows.length + ' صف لـ ' + m + ' — فوق ترتيب الفحص العام.');
       } else {
-        var raw = el('div','aiOut','ردّ الموديل (مش جدول مفهوم) — فوق التسلسل العام:\n\n' + text);
+        var raw = el('div','aiOut','ردّ الموديل (مش جدول مفهوم) — فوق ترتيب الفحص العام:\n\n' + text);
         raw.style.marginTop = '10px';
         box.appendChild(raw);
-        stateLine('الموديل ردّ نص مش جدول — عرضته فوق التسلسل العام.');
+        stateLine('الموديل ردّ نص مش جدول — عرضته فوق ترتيب الفحص العام.');
       }
     } catch(e){
       wait.remove();
       var er = el('div');
       er.style.cssText = 'margin-top:10px;border:1px solid #6d2f2c;background:#22100f;border-radius:9px;padding:8px 10px;font-size:13px;color:#f87171';
-      er.textContent = 'سؤال الموديل فشل: ' + window.AI.errText(e) + ' — اللي فوق هو التسلسل العام، وشغال.';
+      er.textContent = 'سؤال الموديل فشل: ' + window.AI.errText(e) + ' — اللي فوق هو ترتيب الفحص العام، وشغال.';
       box.appendChild(er);
-      stateLine('سؤال الموديل فشل — التسلسل العام معروض.');
+      stateLine('سؤال الموديل فشل — ترتيب الفحص العام معروض.');
     }
   }
 
@@ -1175,7 +1177,7 @@
       }
       if (j && j.order && j.order.length && orderNet) window.MEAS.setOrder(orderNet, j.order);
       setAiOut(j ? 'الموديل قرأ القياس — التفاصيل على كل نقطة، وترتيب المشتبهين اتحدّث.' : ('ردّ الموديل:\n\n' + txt));
-      renderPowerCard();
+      renderPowerCard(); seqCardRefresh();
     } catch(e){
       setAiOut(window.AI.errText(e));
     }

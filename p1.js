@@ -1004,7 +1004,7 @@ window.MEAS = (function(){
     if (!items.length){
       var e = document.createElement('div');
       e.className = 'mpEmpty';
-      e.textContent = 'لسه ما فيه قياسات. القياس بيتسجّل بعد ما تحمّل المخطط PDF أو البوردفيو — من غير ملف مفيش نقاط قياس، بس تسلسل عام للمراحل.';
+      e.textContent = 'لسه ما فيه قياسات. القياس بيتسجّل بعد ما تحمّل المخطط PDF أو البوردفيو — من غير ملف مفيش نقاط قياس، بس ترتيب فحص عام للمراحل.';
       host.appendChild(e);
       return;
     }

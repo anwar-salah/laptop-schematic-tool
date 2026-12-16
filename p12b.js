@@ -317,7 +317,7 @@ var SKIP = {};      // stageKey -> true: اتخطّت، ولسه «ما اتقا
     var full = {};
     full.net = r.net;
     full.stage = r.stage.ar;
-    full.expected = r.lo + '–' + r.hi + ' V';
+    full.expected = (r.lo != null && r.hi != null) ? (r.lo + '–' + r.hi + ' V') : 'غير معروف';
     full.reading = r.reading || '';
     if (f.keys.indexOf('suspects') >= 0){
       var items = (S.bv && r.net) ? window.FAULT.rank(S.bv, S.pinNet, r.net) : [];
@@ -557,7 +557,7 @@ var SKIP = {};      // stageKey -> true: اتخطّت، ولسه «ما اتقا
     S.__rows = rows;
     var mdet = el('details');
     mdet.style.marginTop = '12px';
-    mdet.appendChild(el('summary', null, 'تسلسل من معرفة الموديل — لما الملف ما يغطيش المرحلة'));
+    mdet.appendChild(el('summary', null, 'مراحل من معرفة الموديل — لما الملف ما يغطيش المرحلة'));
     var mhost = el('div');
     mdet.appendChild(mhost);
     host.appendChild(mdet);
@@ -591,9 +591,9 @@ var SKIP = {};      // stageKey -> true: اتخطّت، ولسه «ما اتقا
 
     var h = el('div');
     h.style.cssText = 'font-weight:600;font-size:16px;margin-bottom:4px';
-    h.textContent = 'تسلسل الباور — مرحلة بمرحلة';
+    h.textContent = 'مراحل الفحص — ترتيب القياس';
     host.appendChild(h);
-    host.appendChild(el('div','aiNote','كل صف: المرحلة، النت، المدى المتوقع، مكان القياس، قراءتك، والحكم. المصدر مكتوب على كل خانة: «الملف» يعني من البوردفيو/المخطط، «قالب عام» يعني قيمة افتراضية مش من الملف، «الموديل» يعني جايه من Gemini. لو الملف والموديل اختلفوا، الاتنين بيظهروا.'));
+    host.appendChild(el('div','aiNote','الجدول ده ترتيب فحص للقياس، مش تسلسل الباور الرسمي للبوردة. كل صف: المرحلة، النت، المدى المتوقع، مكان القياس، قراءتك، والحكم. المصدر مكتوب على كل خانة: «الملف» يعني من البوردفيو/المخطط، «قالب عام» يعني قيمة افتراضية مش من الملف، «الموديل» يعني جايه من Gemini. لو الملف والموديل اختلفوا، الاتنين بيظهروا. لو الملف نفسه فيه ترتيب مكتوب، ده بيظهر في كارت «مقتطف ترتيب من نص الملف» فوق.'));
 
     /* تسلسل الباور نفسه مش في الملف: لينك بحث يدوي من رقم البورد العام بس — مش نتيجة من الأداة */
     (function(){
@@ -635,7 +635,7 @@ var SKIP = {};      // stageKey -> true: اتخطّت، ولسه «ما اتقا
       tr.appendChild(tdNet);
 
       var tdExp = el('td','mono');
-      var exp = (r.lo == null) ? 'غير معروف' : (r.lo + '–' + r.hi + ' V');
+      var exp = (r.lo == null || r.hi == null) ? 'غير معروف' : (r.lo + '–' + r.hi + ' V');
       var expSrc = (r.rangeSrc === 'name')
                  ? ('اسم النت من الملف' + (r.page ? (' — صفحة ' + r.page) : '') + (r.nominal != null ? (' · ' + r.nominal + ' V ± ' + r.tol + ' V محسوب') : ''))
                  : (r.rangeSrc === 'file' ? ('الملف' + (r.page ? (' — صفحة ' + r.page) : ''))
@@ -669,7 +669,7 @@ var SKIP = {};      // stageKey -> true: اتخطّت، ولسه «ما اتقا
       actWrap.style.cssText = 'margin-top:6px';
       actWrap.appendChild(expectedBlock({
         key:pKey(r.net, '', r.stage.key, r.stage.ar), net:r.net, ref:'', pin:'', stage:r.stage.ar, stageKey:r.stage.key,
-        expected:(r.lo == null ? '' : (r.lo + '–' + r.hi + ' V')), expSrc:(r.rangeSrc === 'name' ? 'name' : (r.rangeSrc === 'file' ? 'file' : 'unknown')), kind:'V',
+        expected:(r.lo == null || r.hi == null ? '' : (r.lo + '–' + r.hi + ' V')), expSrc:(r.rangeSrc === 'name' ? 'name' : (r.rangeSrc === 'file' ? 'file' : 'unknown')), kind:'V',
         part:'', suspects:(S.bv && r.net) ? window.FAULT.rank(S.bv, S.pinNet, r.net).slice(0,6).map(function(x){ return x.ref; }).join(',') : ''
       }, function(pt){
         paintVerdict();

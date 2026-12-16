@@ -45,7 +45,7 @@
     var inf = window.POWER.infer(S.bv, pageLines);
     if (inf.stages.length){
       L.push('');
-      L.push('تسلسل مستنتج من أطراف التشغيل (EN/VR_ON) — مش مؤكد:');
+      L.push('مراحل مستنتجة من أطراف التشغيل (EN/VR_ON) — مش مؤكد:');
       inf.stages.slice(0,8).forEach(function(st, i){
         L.push(' ' + (i+1) + ') ' + st.ic + ' — طرف ' + (st.enable||'؟') + ' → ' + (st.out||'؟') + (st.page ? ' (ص ' + st.page + ')' : ''));
       });
@@ -150,7 +150,7 @@
     var box = $('aiCompare');
     if (box) box.remove();
     box = el('div'); box.id = 'aiCompare'; box.style.marginTop = '12px';
-    box.appendChild(el('div','aiNote','ردّ الموديل اندمج في جدول تسلسل الباور فوق كعمود إضافي على كل صف (مكتوب عليه «الموديل»). ما استبدلش قيم الملف، والاختلافات ظاهرة في نفس الصف.'));
+    box.appendChild(el('div','aiNote','ردّ الموديل اندمج في جدول مراحل الفحص فوق كعمود إضافي على كل صف (مكتوب عليه «الموديل»). ما استبدلش قيم الملف، والاختلافات ظاهرة في نفس الصف.'));
     var det = el('details');
     det.appendChild(el('summary', null, 'الردّ الكامل من الموديل'));
     det.appendChild(el('div','aiOut', raw));
@@ -300,6 +300,9 @@
     return (v >= step.stage.lo && v <= step.stage.hi);
   }
 
+  /* مدى متوقع للعرض: من غير أرقام لما المدى مش معروف */
+  function expRange(r){ return (r && r.lo != null && r.hi != null) ? (r.lo + '–' + r.hi + ' V') : ''; }
+
   function computeStep(){
     var rows = S.__rows || [];
     if (!rows.length) return null;
@@ -324,7 +327,7 @@
       }
       if (!items.length){
         return {kind:'stage-only', stage:r, idx:i, net:r.net, ref:'', pin:'', side:'',
-                expected:r.lo + '–' + r.hi + ' V', expSrc:r.rangeSrc || 'generic', key:stagePointKey(r.net, r.stage)};
+                expected:expRange(r), expSrc:r.rangeSrc || 'generic', key:stagePointKey(r.net, r.stage)};
       }
       return {kind:'stage-clear', stage:r, idx:i, net:r.net, ref:'', pin:'', side:'',
               expected:'', expSrc:'', why:'كل المشتبهين (' + items.length + ') اتقاسوا ومفيش واحد منهم باين عيب. راجع القياسات، أو اقلب البورد، أو سجّل «مش موجود» على المرحلة نفسها لو النت غايب.',
@@ -338,7 +341,7 @@
       return {kind:'stage', stage:r, idx:i, net:r.net,
               ref:(mp.kind === 'testpoint' ? mp.name : (mp.ref || '')),
               pin:mp.pin || '', side:mp.side || '',
-              expected:r.lo + '–' + r.hi + ' V', expSrc:r.rangeSrc || 'generic',
+              expected:expRange(r), expSrc:r.rangeSrc || 'generic',
               why:r.stage.gen, key:stagePointKey(r.net, r.stage)};
     }
     return null;
@@ -527,7 +530,7 @@
       add({name:(mp.kind === 'testpoint' ? mp.name : (mp.ref + (mp.pin ? (':' + mp.pin) : ''))),
            ref:(mp.kind === 'testpoint' ? '' : mp.ref), pin:(mp.pin || ''),
            net:r.net, side:(mp.side || ''), x:mp.x / 0.0254, y:mp.y / 0.0254,
-           expected:(r.lo + '–' + r.hi + ' V'), kind:(mp.kind === 'testpoint' ? 'نقطة قياس' : 'رجل مكوّن')});
+           expected:expRange(r), kind:(mp.kind === 'testpoint' ? 'نقطة قياس' : 'رجل مكوّن')});
     }
     var iso = isolationPoint(r.net);
     if (iso){
@@ -564,7 +567,7 @@
           return ia - ib;
         });
       }
-      var head = el('div','muted','المفروض: ' + r.lo + '–' + r.hi + ' V · المصدر: ' + (r.rangeSrc === 'file' ? 'من اسم النت في الملف' : 'تقدير عام'));
+      var head = el('div','muted','المفروض: ' + (expRange(r) || 'غير معروف') + ' · المصدر: ' + (r.rangeSrc === 'file' ? 'من اسم النت في الملف' : (expRange(r) ? 'تقدير عام' : 'مفيش مدى من الملف')));
       body.appendChild(head);
 
       /* قياس المرحلة نفسها: يتسجّل ويتعدّل ويتمسح في أي وقت، حتى لو التدفق عدّاها */
@@ -598,7 +601,7 @@
         else {
           var np = {state:state, net:r.net, at:Date.now(), stageKey:r.stage.key, kind:'V', unit:'V'};
           if (val !== undefined) np.value = val;
-          np.expected = (r.lo == null ? '' : (r.lo + '–' + r.hi + ' V')); np.expectedSrc = (r.rangeSrc === 'name' ? 'name' : (r.rangeSrc === 'file' ? 'file' : 'unknown'));
+          np.expected = expRange(r); np.expectedSrc = (r.rangeSrc === 'name' ? 'name' : (r.rangeSrc === 'file' ? 'file' : 'unknown'));
           window.MEAS.setPoint(sKey, np);
         }
         paintStage();
@@ -918,7 +921,7 @@
     exp.style.cssText = 'font-size:13px;margin-bottom:6px';
     exp.appendChild(el('span','muted','المفروض: '));
     exp.appendChild(el('b', null, step.expected || 'مش معروف'));
-    if (step.expSrc){
+    if (step.expSrc && step.expected){
       var srcT = el('span','tag', step.expSrc === 'file' ? 'من الملف' : (step.expSrc === 'datasheet' ? 'داتاشيت' : (step.expSrc === 'model' ? 'تقدير موديل' : 'تقدير عام')));
       srcT.style.marginInlineStart = '6px';
       exp.appendChild(srcT);
